@@ -41,14 +41,14 @@
 ```
 E:\novels\multi-agent-novel-creator\
 ├── ARCHITECTURE.md               # 本文档
-├── defaults.yaml                 # 全局默认配置(所有书共享,book.yaml 可覆盖)
+├── defaults.json                 # M0 全局默认配置(所有书共享,book.json 可覆盖)
 ├── pyproject.toml                # Python 依赖(fastapi uvicorn ebooklib beautifulsoup4)
-├── orchestrator/                 # API 层
+├── orchestrator/                 # M0 状态层(API 层在 M2 演进)
 │   ├── app.py                    # FastAPI 入口:路由、静态页挂载、SSE
 │   ├── api.py                    # REST 接口(见 §6)
 │   ├── state.py                  # SQLite 连接、schema 迁移、查询封装
 │   └── events.py                 # task_events 写入 + SSE 广播
-├── worker/                       # 执行层(常驻进程)
+├── worker/                       # 执行层(M0 同步 mock,M1 接 codex exec)
 │   ├── __main__.py               # 入口:轮询 tasks 表领取任务
 │   ├── engine.py                 # 三条状态机:research / batch / volume_end
 │   ├── runner.py                 # codex exec 子进程:启动/超时/重试/JSONL 解析
@@ -296,3 +296,4 @@ canon_versions(id, book_id, path, git_commit, note)
 | 成本失控 | 预算字段贯穿 book.yaml/tasks/仪表盘,超预算熔断 |
 | 拆书版权 | 融合档案只提炼结构要素,原文不进 canon、不进正文语料 |
 | codex exec 挂死 | runner 硬超时 + 指数退避重试 ≤3 次,失败转人工 |
+

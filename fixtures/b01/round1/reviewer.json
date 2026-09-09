@@ -1,0 +1,9 @@
+{
+  "verdict": "red_card",
+  "score": null,
+  "red_cards": [
+    {"type": "continuity", "chapter": 3, "quote": "周严回到账房", "fix_hint": "人物名不一致,前文均为「周砚」"},
+    {"type": "foreshadow", "chapter": 4, "quote": "玉佩在他怀里又烫了一下", "fix_hint": "伏笔 F-01 玉佩台账标记本章首次出现并登记,需补台账"}
+  ],
+  "notes": ["时间线核对无冲突", "canon/characters.yaml 与正文一致"]
+}

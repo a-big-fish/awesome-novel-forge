@@ -16,6 +16,7 @@
     --sans:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;
   }
   *{box-sizing:border-box;margin:0;padding:0}
+  html{font-size:16px}
   body{background:var(--paper);color:var(--ink);font-family:var(--sans);line-height:1.6}
   ::selection{background:rgba(179,64,42,.18)}
 
@@ -47,6 +48,10 @@
              padding:.5rem 1.2rem;border-radius:4px;cursor:pointer}
   .btn-ghost:hover{border-color:var(--ink)}
   .hint{font-size:.82rem;color:var(--muted)}
+  .status{font-size:.78rem;font-weight:500;padding:.12rem .1rem}
+  .status.active{color:var(--sage)}
+  .status.archived{color:var(--muted)}
+  .status.draft{color:#B88A44}
 
   /* ── 仪表盘 ───────────────────────── */
   .progress-head{display:flex;align-items:baseline;gap:1rem;flex-wrap:wrap;margin-bottom:.7rem}
@@ -67,12 +72,12 @@
   .legend i{display:inline-block;width:14px;height:2px;vertical-align:3px;margin-right:.3rem}
   .shelf{border-top:1px solid var(--line)}
   .shelf .row{display:grid;grid-template-columns:200px 1fr 110px 110px 90px;gap:1rem;align-items:baseline;
-              padding:.9rem .4rem;border-bottom:1px solid var(--line);font-size:.9rem;cursor:pointer}
-  .shelf .row:hover{background:#fff}
+              padding:.9rem .4rem;border-bottom:1px solid var(--line);font-size:.9rem}
   .shelf .row .name{font-family:var(--serif);font-weight:700;font-size:1rem}
   .shelf .row .muted{color:var(--muted);font-size:.8rem}
   .shelf .head{color:var(--muted);font-size:.75rem;border-bottom:1px solid var(--line);cursor:default}
   .shelf .head:hover{background:none}
+  .shelf .row .btn-ghost{padding:.15rem .9rem;font-size:.8rem}
 
   /* ── 市场风向 ─────────────────────── */
   .market-grid{display:grid;grid-template-columns:250px 1fr;gap:0;border:1px solid var(--line);
@@ -156,6 +161,7 @@
   .st{font-size:.78rem;border-radius:3px;padding:.12rem .55rem;justify-self:start}
   .st.run{background:rgba(95,122,97,.14);color:var(--sage)}
   .st.wait{background:none;color:var(--muted);border:1px solid var(--line)}
+  .st.done{background:none;color:var(--ink)}
   .agent .detail{font-size:.9rem}
   .agent .detail em{font-style:normal;color:var(--muted);font-size:.82rem;margin-left:.6rem}
   .agent .t{font-size:.8rem;color:var(--muted);text-align:right}
@@ -273,20 +279,46 @@
     </div>
   </div>
 
-  <p class="panel-title">书架</p>
+  <!-- ── 书架 · 全局项目池 ── -->
+  <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:1rem;">
+    <p class="panel-title">📚 项目池</p>
+    <span class="hint">共 3 个项目 · 活跃 1 · 存档 1 · 草稿 1</span>
+  </div>
   <div class="shelf">
-    <div class="row head"><span>书名</span><span>阶段</span><span class="hide-m">进度</span><span class="hide-m">红牌</span><span>评分</span></div>
-    <div class="row" onclick="goto('page-flow')">
-      <span class="name">雾锁长河</span>
-      <span>第2卷 · 第3批 · 反馈循环中</span>
-      <span class="hide-m">12.4万 / 30万</span>
-      <span class="hide-m" style="color:var(--cinnabar)">2</span>
-      <span>8.4</span>
+    <div class="row head">
+      <span>项目名称</span>
+      <span>状态</span>
+      <span class="hide-m">进度</span>
+      <span class="hide-m">上次更新</span>
+      <span>操作</span>
     </div>
-    <div class="row" onclick="goto('page-book')">
-      <span class="name" style="color:var(--muted)">+ 开新书</span>
-      <span class="muted">先看市场风向,再融合书源拆书</span>
-      <span class="hide-m"></span><span class="hide-m"></span><span></span>
+    <div class="row" style="background:rgba(95,122,97,.04);border-left:3px solid var(--sage);">
+      <span class="name">雾锁长河</span>
+      <span><span class="status active">● 活跃</span></span>
+      <span class="hide-m"><b>12.4</b> 万 / 30 万</span>
+      <span class="hide-m">今日 14:32</span>
+      <span><button class="btn-ghost" onclick="goto('page-flow')">继续写作</button></span>
+    </div>
+    <div class="row" style="opacity:.7;">
+      <span class="name">星穹坠落</span>
+      <span><span class="status archived">● 已完结</span></span>
+      <span class="hide-m">22.6 万 / 22.6 万 ✅</span>
+      <span class="hide-m">2026-08-20</span>
+      <span><button class="btn-ghost" onclick="alert('跳转至项目概览')">查看</button></span>
+    </div>
+    <div class="row" style="opacity:.6;">
+      <span class="name">诡道拼图</span>
+      <span><span class="status draft">● 草稿</span></span>
+      <span class="hide-m">0.5 万 / 30 万</span>
+      <span class="hide-m">2026-09-01</span>
+      <span><button class="btn-ghost" onclick="goto('page-book')">继续立项</button></span>
+    </div>
+    <div class="row" onclick="goto('page-book')" style="cursor:pointer;border-bottom:2px dashed var(--line);">
+      <span class="name" style="color:var(--muted);">＋ 创建新项目</span>
+      <span class="muted">从市场风向或书源库起书</span>
+      <span class="hide-m"></span>
+      <span class="hide-m"></span>
+      <span></span>
     </div>
   </div>
 </section>

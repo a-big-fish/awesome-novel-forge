@@ -1,0 +1,14 @@
+{
+  "runner": "mock",
+  "runner_timeout_min": 30,
+  "retry": 3,
+  "batch": { "chapters_per_batch": 4, "loop_max": 3, "budget_yuan": 15 },
+  "readers": { "male": 2, "female": 2 },
+  "reviewer": { "persona": "strict" },
+  "thresholds": { "auto_pass_score": 8.5 },
+  "prompts_dir": "E:/novels/docs/agents",
+  "price_per_1k_tokens": {
+    "author": 0.02, "reader-m": 0.01, "reader-f": 0.01,
+    "reviewer": 0.015, "archivist": 0.008, "analyst": 0.015, "researcher": 0.03
+  }
+}
