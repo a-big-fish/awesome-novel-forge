@@ -1,14 +1,17 @@
 # 笔阵 · 多 Agent 小说工场 —— 项目架构
 
-> 版本 v1.0(2026-09-09)。状态:待确认。
+> 版本 v1.1(2026-09-09)
 > 一句话:用「配置驱动的状态机 + codex exec 无头会话 + SQLite 状态库」编排七个角色,把长篇小说生产拆成可观测、可审批、可回滚的流水线。
+> 选型说明:凡标注【默认】的决策(队列/修订角色/前端路线)为推荐方案,已按此落笔;如需调整只改对应小节。
+
+---
 
 ## 0. 总览
 
 ```
 ┌────────────────────────────────────────────────────────────────┐
 │                          仪表盘 (Web)                           │
-│   仪表盘 / 市场风向 / 开书 / 工作进程 / 审批                      │
+│    仪表盘 / 市场风向 / 开书 / 工作进程 / 审批                      │
 └──────────────▲─────────────────────────────────────────────────┘
                │ REST + SSE
 ┌──────────────┴──────────────┐    subprocess JSONL    ┌──────────────────┐
@@ -16,12 +19,12 @@
 │   - 任务/API/审批/SSE        │◄───────────────────────│ (每角色独立会话)    │
 └──────────────┬──────────────┘   事件流落库            └──────────────────┘
                │ 读/写                        ▲ AGENTS.md 人格 + sandbox 按角色收紧
-┌──────────────▼──────────────┐               │
-│   SQLite (唯一事实来源)       │        ┌──────┴──────┐
-│   books/workflows/tasks/     │        │ 作品工作区    │
-│   events/feedbacks/          │        │ E:\novels\   │
-│   approvals/costs            │        │ canon/ 等     │
-└─────────────────────────────┘        └─────────────┘
+┌──────────────▼──────────────┐        ┌──────┴──────────┐
+│   SQLite (唯一事实来源)       │        │ 作品工作区        │
+│   books/workflows/tasks/     │        │ E:\novels\<书名>\ │
+│   events/feedbacks/          │        │ canon/ 稿件 反馈  │
+│   approvals/costs            │        └─────────────────┘
+└─────────────────────────────┘
 ```
 
 三条铁律:
@@ -29,7 +32,91 @@
 2. **数据库是唯一事实来源**:进程可死可重启,状态不丢;会话上下文活在 Codex 会话文件里,库中只存指针。
 3. **Agent 互不直连**:一切协作通过 文件系统(canon/manuscripts/reviews)+ 数据库 传递。
 
-## 1. 角色清单(七个,配置即人格)
+---
+
+## 1. 文件树结构
+
+### 1.1 工具仓库(本 repo,编排器本体)
+
+```
+E:\novels\multi-agent-novel-creator\
+├── ARCHITECTURE.md               # 本文档
+├── defaults.yaml                 # 全局默认配置(所有书共享,book.yaml 可覆盖)
+├── pyproject.toml                # Python 依赖(fastapi uvicorn ebooklib beautifulsoup4)
+├── orchestrator/                 # API 层
+│   ├── app.py                    # FastAPI 入口:路由、静态页挂载、SSE
+│   ├── api.py                    # REST 接口(见 §6)
+│   ├── state.py                  # SQLite 连接、schema 迁移、查询封装
+│   └── events.py                 # task_events 写入 + SSE 广播
+├── worker/                       # 执行层(常驻进程)
+│   ├── __main__.py               # 入口:轮询 tasks 表领取任务
+│   ├── engine.py                 # 三条状态机:research / batch / volume_end
+│   ├── runner.py                 # codex exec 子进程:启动/超时/重试/JSONL 解析
+│   ├── guards.py                 # 三护栏:红牌熔断 / 轮数上限 / 预算熔断
+│   ├── merger.py                 # 反馈包合并(读者×N + 审稿 → feedback-pack)
+│   └── epub.py                   # ebooklib 拆 epub → 分章 txt(拆书预处理)
+├── agents/
+│   ├── loader.py                 # 按 book.yaml 实例化人格,拼装 codex exec 参数
+│   └── schemas/                  # Agent 结构化输出的校验 schema
+│       ├── reader_feedback.schema.json    # {score, abandon_risk, comments[]}
+│       ├── review.schema.json             # {verdict, red_cards[], score}
+│       └── research_report.schema.json
+├── web/                          # 仪表盘(demo 五页面演进)
+│   ├── index.html
+│   ├── app.js                    # 数据获取、SSE 订阅
+│   └── style.css
+├── db/
+│   ├── schema.sql                # 建表 DDL(见 §5)
+│   └── migrations/
+├── tests/
+│   ├── test_engine.py            # 状态机转移(假 runner,不真调 codex)
+│   ├── test_guards.py            # 三护栏单元测试
+│   └── fixtures/
+├── scripts/
+│   ├── new_book.py               # 建书:生成目录树 + book.yaml + 注册 DB
+│   └── import_epub.py            # epub → sources/ + 待拆书队列
+└── demo/                         # UI demo 留档
+    ├── index.html
+    └── shots/
+```
+
+> 依据「小说编撰」项目约定,提示词/方法论类文档放 `E:\novels\docs\`:
+> Agent 人格提示词(作者/读者/审稿人/拆书/调研)存放在 `E:\novels\docs\agents\`,
+> 仓库内 `agents/loader.py` 按 `defaults.yaml` 里配置的路径加载它们。
+
+### 1.2 作品工作区(每本书一个目录,内容与工具分离)
+
+```
+E:\novels\<书名>\
+├── book.yaml                     # 本书配置(覆盖 defaults):目标字数/卷数/循环上限/预算/读者数
+├── canon/                        # 故事圣经(事实源,git 版本化)
+│   ├── worldview.md              # 世界观与规则
+│   ├── characters.yaml           # 人物卡(状态随剧情更新)
+│   ├── foreshadowing.yaml        # 伏笔台账:埋设章节 → 回收状态(审稿人核对用)
+│   ├── style.md                  # 文风样本与禁忌(锁文风,防漂移)
+│   ├── fusion/                   # 拆书融合档案(analyst 产出,只提结构要素)
+│   └── summaries/                # 每章摘要(archivist 维护 = 作者跨批上下文)
+├── sources/                      # 书源库:人工下载的 .epub + 拆书状态标记
+├── outline/                      # 卷纲/章纲(author 可改,git diff 可审,改走审批)
+├── reports/                      # 调研 Agent 产出:风向报告、选书清单
+├── manuscripts/                  # v01/b01/ch01_草稿.md · ch01_修订稿.md
+├── reviews/                      # b01-reader-m1.json · b01-reviewer.json
+├── feedback-pack/                # merger 合并后的反馈包(作者修订的唯一输入)
+├── final/                        # 人工终审通过的定稿
+└── .state/                       # 本书 DB 指针、当前 workflow 快照(编排器私有)
+```
+
+### 1.3 周边目录(既有约定)
+
+```
+E:\novels\docs\                    # 提示词、方法论、说明文档(项目 AGENTS.md 约定)
+E:\novels\tool\TomatoNovelDownloader…\   # 人工下载 epub 用,工具不入库
+E:\novels\番茄小说热点风向报告_*.md       # 调研产物(历史存档,后续由 reports/ 接管)
+```
+
+---
+
+## 2. 角色清单(七个,配置即人格)
 
 | 角色 | 职责 | 会话策略 | sandbox | 写权限 |
 |---|---|---|---|---|
@@ -46,40 +133,45 @@
 - 读者不读大纲和伏笔台账(信息不对称是角色扮演的一部分);审稿人全读。
 - reviewer 输出固定 JSON:`{verdict: pass|red_card, issues:[{type, chapter, quote, fix_hint}], score}`。红牌 = 连续性错误/伏笔漏回收,强制转人工。
 - reader 输出固定 JSON:`{score: 0-10, abandon_risk: low|mid|high, comments:[{quote, note}], tags}`。评分喂仪表盘趋势图。
+- 【默认】修订由作者本人完成(批内会话上下文最顺),不设独立编辑 Agent;编辑润色留作后期可选角色。
 
-## 2. 三条工作流(状态机)
+## 3. 三条工作流(状态机)
 
-工作流的**拓扑写死在代码里,参数全部来自 book.yaml**。三种 workflow 类型:
+拓扑写死在 `engine.py`,参数全部来自 `defaults.yaml` + `book.yaml`。
 
-### 2.1 workflow: research(调研,开书前)
+### 3.1 workflow: research(调研,开书前)
 ```
 research → report(落 reports/) → 选书清单 → [人工门①: 人工搜索+下载 epub 入书源库]
         → 拆书 fanout(每本 epub 一个 analyst 任务,可并行) → 融合档案 → done
 ```
 触发:手动 / 每卷开卷前自动重跑。
 
-### 2.2 workflow: batch(主循环,每批一个实例)
-```
-drafting ──► feedback(读者 fanout,并行)──► review(审稿)
-   ▲                                            │
-   │            ┌───────────────────────────────┤
-   │            ▼                               ▼
-   └──── revision(按反馈修订)◄── 循环判定 ◄── 无红牌且均分≥阈值:提前通过
-                                    │
-                    轮数≥上限 或 有红牌 或 超预算 → [人工门②: 审批页]
-                                                    │通过
-                                                    ▼
-                                    archivist(摘要+canon+commit)→ 下一批入队
-```
+### 3.2 workflow: batch(主循环,每批一个实例)
+
+状态转移表(engine.py 的实现依据):
+
+| 当前态 | 触发事件 | 动作 | 下一态 |
+|---|---|---|---|
+| idle | 入队一批 | 建 drafting 任务(author) | drafting |
+| drafting | author 完成 | archivist 写摘要;fanout 读者×N + 审稿 | feedback |
+| feedback | 全部读者完成 | merger 合并反馈包 | review |
+| review | reviewer 完成 | guards 评估(红牌/均分) | loop_decide |
+| loop_decide | 无红牌 且 均分≥阈值 | archivist commit;下一批入队 | done |
+| loop_decide | 未达标 且 轮数<上限 | 修订任务(author,输入=反馈包) | revision |
+| revision | author 完成 | 重新 fanout 读者+审稿 | feedback |
+| loop_decide | 红牌 ∨ 轮数≥上限 ∨ 超预算 | 建审批单,流水线暂停 | waiting_approval |
+| waiting_approval | 人工通过 | archivist commit | done |
+| waiting_approval | 人工驳回 | 修订任务(带人工批注) | revision |
+
 护栏三条件(任一触发即停):红牌强制人工;循环轮数达 `loop_max`(默认 3);单批成本超 `budget_yuan`。
 
-### 2.3 workflow: volume_end(卷末)
+### 3.3 workflow: volume_end(卷末)
 ```
 全员 fresh-session 重读本卷(reader-m/f/reviewer 各一) → 整卷优化意见汇总
    → author 整卷优化 → [人工门③: 卷终审] → tag vXX-final → 下一卷大纲任务
 ```
 
-## 3. 配置体系(两层覆盖)
+## 4. 配置体系(两层覆盖)
 
 ```yaml
 # 全局默认 defaults.yaml(仓库内)
@@ -88,7 +180,10 @@ defaults:
   readers: { male: 2, female: 2 }
   reviewer: { persona: strict }
   thresholds: { auto_pass_score: 8.5 }
+  prompts_dir: E:\novels\docs\agents      # 人格提示词位置(项目约定)
+  runner: { timeout_min: 30, retry: 3 }
 ```
+
 ```yaml
 # 每本书 E:\novels\<书名>\book.yaml(覆盖全局)
 book:
@@ -103,89 +198,101 @@ batch: { chapters: 4, loop_max: 3, budget_yuan: 15 }
 readers: { male: 2, female: 2 }
 ```
 
-## 4. 作品工作区(内容与工具分离)
-
-工具仓库(本 repo)与作品内容分离。每本书一个目录:
-
-```
-E:\novels\<书名>\
-├── book.yaml               # 本书配置
-├── canon/                  # 故事圣经(事实源,git 版本化)
-│   ├── worldview.md  characters.yaml  foreshadowing.yaml  style.md
-│   ├── fusion/             # 拆书融合档案( analyst 产出)
-│   └── summaries/          # 每章摘要(archivist 维护,作者跨批上下文)
-├── sources/                # 书源库:人工下载的 .epub + 拆书状态
-├── outline/                # 卷纲/章纲(author 修改,git diff 可审)
-├── reports/                # 调研 Agent 的风向报告、选书清单
-├── manuscripts/            # vXX/bXX/chXX_草稿|修订稿.md
-├── reviews/                # bXX-reader-m.json / bXX-reviewer.json
-├── feedback-pack/          # 编排器合并后的反馈包(作者修订输入)
-└── final/                  # 人工终审通过的定稿
-```
-
-Git 策略:状态每次流转自动 commit(draft-bXX / feedback-bXX / revision-bXX),卷末打 tag。作者改崩可 diff、可回滚;审批页直接看 diff。
-
 ## 5. 数据模型(SQLite,单文件起步)
 
 ```sql
 books(id, title, dir, target_words, status, created_at)
-workflows(id, book_id, kind, state, loop_round, config_json, created_at)   -- kind: research|batch|volume_end
+workflows(id, book_id, kind, state, loop_round, config_json, created_at)
+  -- kind: research | batch | volume_end
 tasks(id, workflow_id, role, session_id, status, prompt_ref,
-      exit_code, tokens, cost_yuan, started_at, finished_at)               -- session_id = codex 会话指针
-task_events(id, task_id, seq, type, payload_json, ts)                      -- codex --json 事件流
-feedbacks(id, task_id, reader_role, score, abandon_risk, payload_json)     -- 读者结构化反馈
-reviews(id, task_id, verdict, red_cards_json, score)                       -- 审稿结论
+      exit_code, tokens, cost_yuan, started_at, finished_at)
+  -- session_id = codex 会话指针;status: queued|running|done|failed|waiting
+task_events(id, task_id, seq, type, payload_json, ts)  -- codex --json 事件流
+feedbacks(id, task_id, reader_role, score, abandon_risk, payload_json)
+reviews(id, task_id, verdict, red_cards_json, score)
 approvals(id, workflow_id, kind, payload_json, decision, decided_at)
 canon_versions(id, book_id, path, git_commit, note)
 ```
 
 起量(多机/多书并行)后再迁 Postgres,表结构不变;队列同理由 SQLite 轮询换 RQ,接口已抽象。
 
-## 6. 技术选型与理由
+## 6. 技术架构细节
+
+### 6.1 运行时拓扑
+
+```
+终端(两条常驻进程)
+├── uvicorn orchestrator.app:app     # API + 静态页 + SSE,默认 :8642
+└── python -m worker                 # 轮询 tasks 表,领取任务
+      └── subprocess: codex exec --json -C <workdir> --sandbox <role>
+            (并发上限 10;每任务独立会话;JSONL 逐行落 task_events)
+```
+
+### 6.2 codex runner 约定(runner.py)
+
+- 启动:`codex exec "<任务提示>" --json --output-last-message <result> -C <工作区> --sandbox <按角色>`
+- 逐行解析 JSONL → `task_events`;从中提取 `session_id` 回写 tasks(会话指针);
+- token 用量 × 单价表(defaults.yaml)→ `cost_yuan`,供预算熔断与仪表盘;
+- 硬超时 30 分钟,失败指数退避重试 ≤3 次,仍失败转人工(`status=failed`)。
+
+### 6.3 API 一览(api.py)
+
+| 方法/路径 | 用途 |
+|---|---|
+| POST /api/books | 开书向导提交 → 生成目录树 + book.yaml + 注册 DB |
+| POST /api/books/{id}/batches | 入队一批(章节范围可选) |
+| GET /api/dashboard/summary | 仪表盘聚合:字数/卷进度/红牌/评分趋势/成本 |
+| GET /api/books/{id}/files | 审批页文件树(扫 manuscripts/canon/feedback-pack) |
+| GET /api/tasks/{id}/events | SSE 实时事件流(进程页时间线) |
+| POST /api/approvals/{id} | 审批:approve / reject(+人工批注) |
+| POST /api/research | 触发调研工作流 |
+| POST /api/sources | 注册 epub 到书源库并入队拆书 |
+| GET /api/reports/{id} | 风向报告/选书清单内容 |
+
+### 6.4 一批的生命周期(时序)
+
+```
+人工/上批 → 入队 batch
+  worker: author task(codex exec, 批内 resume)──► 逐章落 manuscripts/
+  worker: archivist 写 summaries → fanout reader-m×2 / reader-f×2 / reviewer(并行,全 read-only)
+  worker: merger 合并 feedback-pack/bXX_反馈汇总.md + guards 评估
+  ├─ 达标 → archivist git commit → 下一批入队
+  └─ 未达标/红牌/超预算 → approvals 表插单 → 仪表盘红点 → 人工审批
+        approve → 下一批;reject → revision 任务(带批注)→ 回 feedback
+```
+
+### 6.5 安全边界
+
+- 联网权限仅 researcher 一个角色;其余全部 `workspace-write` 或 `read-only`。
+- 审稿人/读者 read-only,物理上写不了稿件。
+- 拆书产物只提结构要素(节奏/钩子/人设公式),原文不进 canon、不进正文语料(版权风险控制)。
+- git 每次状态流转自动 commit,任何 Agent 写坏可回滚。
+
+### 6.6 技术选型与理由
 
 | 组件 | 选择 | 理由 | 以后可换 |
 |---|---|---|---|
 | 编排 API | Python 3.12 + FastAPI | 子进程管理顺手,SSE 原生支持 | — |
-| 队列/调度 | **SQLite tasks 表 + 常驻 worker 轮询** | 单机单用户,少一个 Redis 依赖;任务量(≤10 并发)远够 | RQ / Temporal |
+| 队列/调度 | 【默认】SQLite tasks 表 + 常驻 worker 轮询 | 单机单用户,少一个 Redis 依赖;任务量(≤10 并发)远够 | RQ / Temporal |
 | Agent 驱动 | codex exec --json 子进程 | 会话指针、事件流、sandbox 全齐 | — |
 | epub 解析 | ebooklib + bs4 → 分章 txt | 拆书员按章喂上下文 | — |
-| 前端 | FastAPI 直出静态页(demo 演进),SSE 推事件 | 先跑通,好看后面再换 Next.js | Next.js |
-| 成本统计 | codex 事件流里的 token 用量 × 单价表 | 仪表盘成本磁贴的数据源 | — |
+| 前端 | 【默认】FastAPI 直出静态页(demo 演进),SSE 推事件 | 先跑通,后换不迟 | Next.js |
+| 成本统计 | codex 事件流 token 用量 × 单价表 | 仪表盘成本磁贴数据源 | — |
 
-## 7. 仓库结构(工具本体)
+## 7. 里程碑
 
-```
-multi-agent-novel-creator/
-├── ARCHITECTURE.md          # 本文档
-├── defaults.yaml            # 全局默认配置
-├── orchestrator/            # FastAPI:api.py state.py queue.py
-├── worker/
-│   ├── engine.py            # 状态机流转(三条 workflow)
-│   ├── runner.py            # codex exec 子进程 + JSONL 落库
-│   └── guards.py            # 三护栏:红牌/轮数/预算
-├── agents/
-│   ├── author/AGENTS.md     personas/reader-m-*.md  reader-f-*.md
-│   ├── reviewer/AGENTS.md   analyst/AGENTS.md       researcher/AGENTS.md
-│   └── schemas/             # reader_feedback.schema.json  review.schema.json
-├── web/                     # 仪表盘(demo/index.html 演进)+ SSE
-├── db/schema.sql
-└── demo/                    # 本轮 UI demo(留档)
-```
-
-## 8. 里程碑
-
-- **M1 单批链路(先跑通)**:配置一本书 → author 写 1 批 → reader/reviewer 真实调用 → 反馈包落盘。CLI 触发,无 UI。
-- **M2 审批闭环**:红牌/轮数/预算三护栏 + 审批 API + git 自动 commit。
-- **M3 仪表盘接真数据**:五个页面替换 demo 假数据,SSE 实时事件。
+- **M1 单批链路(先跑通)**:new_book 建书 → author 写 1 批 → reader/reviewer 真实调用 → 反馈包落盘。CLI 触发,无 UI。
+- **M2 审批闭环**:三护栏 + 审批 API + git 自动 commit。
+- **M3 仪表盘接真数据**:五页面替换 demo 假数据,SSE 实时事件。
 - **M4 调研与拆书**:research workflow + epub 摄取 + 开书向导页。
 - **M5 卷末工作流**:fresh-session 重读 + 整卷优化 + 卷终审。
 
-## 9. 风险与对策
+## 8. 风险与对策
 
 | 风险 | 对策 |
 |---|---|
 | 作者 Agent 长篇后文风漂移 | 跨批必新会话 + canon/summaries 摘要层;style.md 锁定文风样本 |
-| 多读者意见互相矛盾 | 反馈包由编排器合并(不做仲裁),矛盾点列为作者"酌情"项 |
-| 成本失控 | 预算字段贯穿 book.yaml/任务表/仪表盘,超预算熔断 |
-| 拆书版权 | 融合档案只提炼结构要素(节奏/钩子/人设公式),原文不进 canon、不进正文语料 |
-| codex exec 挂死 | runner 硬超时(默认 30min)+ 指数退避重试 ≤3 次,失败转人工 |
+| 多读者意见互相矛盾 | 反馈包由 merger 合并(不做仲裁),矛盾点列为作者"酌情"项 |
+| 成本失控 | 预算字段贯穿 book.yaml/tasks/仪表盘,超预算熔断 |
+| 拆书版权 | 融合档案只提炼结构要素,原文不进 canon、不进正文语料 |
+| codex exec 挂死 | runner 硬超时 + 指数退避重试 ≤3 次,失败转人工 |
