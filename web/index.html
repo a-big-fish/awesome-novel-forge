@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>笔阵 · 流程 UI</title>
+<style>
+:root{--paper:#f7f6f2;--card:#fff;--ink:#201e1b;--muted:#8b857b;--line:#e4e0d8;
+      --red:#b3402a;--green:#5f7a61;--amber:#b88a44;--serif:"Noto Serif SC","Source Han Serif SC",SimSun,serif}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--paper);color:var(--ink);font-family:"Segoe UI","Microsoft YaHei",system-ui;line-height:1.55}
+header{position:sticky;top:0;z-index:5;display:flex;gap:2rem;align-items:center;height:60px;padding:0 2rem;background:var(--paper);border-bottom:1px solid var(--line)}
+.brand{font-family:var(--serif);font-weight:700;font-size:1.1rem}
+.brand small{margin-left:.5rem;color:var(--muted);font-weight:400;font-family:"Segoe UI"}
+nav{margin-left:auto;display:flex;gap:.25rem}
+.tab{border:0;background:none;color:var(--muted);padding:.45rem .9rem;cursor:pointer;font-size:.92rem}
+.tab.active{color:var(--ink);font-weight:600;border-bottom:2px solid var(--ink)}
+main{max-width:1180px;margin:auto;padding:2rem}
+.page{display:none}.page.active{display:block}
+.kicker{color:var(--red);font-size:.78rem;letter-spacing:.28em}
+h1,h2{font-family:var(--serif);font-weight:700}
+h1{font-size:1.6rem;margin:.25rem 0 1.2rem}
+h2{font-size:1.25rem;margin-bottom:.8rem}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:6px;overflow:hidden;margin:1.2rem 0 2rem}
+.card{background:var(--card);padding:1rem 1.1rem}
+.card .label{color:var(--muted);font-size:.78rem}
+.card .num{font-family:var(--serif);font-size:1.5rem;font-weight:700;margin-top:.25rem}
+.card .num small{font-size:.78rem;color:var(--muted);font-weight:400}
+.card .sub{color:var(--muted);font-size:.78rem;margin-top:.2rem}
+.pbar{height:8px;background:#ece9e2;border-radius:4px;overflow:hidden}
+.pbar i{display:block;height:100%;background:var(--ink)}
+.card.pane{border:1px solid var(--line);border-radius:6px}
+table{width:100%;border-collapse:collapse;font-size:.88rem}
+th,td{text-align:left;padding:.55rem .6rem;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-size:.76rem;font-weight:500}
+.status{display:inline-block;padding:.1rem .5rem;border-radius:3px;font-size:.76rem;background:#eee;color:var(--muted)}
+.status.done{background:rgba(95,122,97,.14);color:var(--green)}
+.status.run,.status.waiting_approval{background:rgba(184,138,68,.15);color:var(--amber)}
+.status.failed,.status.red{background:rgba(179,64,42,.13);color:var(--red)}
+.rail{display:flex;align-items:center;gap:.4rem;margin:1.5rem 0}
+.stage{display:flex;align-items:center;gap:.4rem;font-size:.85rem;color:var(--muted)}
+.stage .dot{width:9px;height:9px;border-radius:50%;background:var(--line)}
+.stage.done{color:var(--ink)}.stage.done .dot{background:var(--green)}
+.stage.now{color:var(--red);font-weight:600}.stage.now .dot{background:var(--red);box-shadow:0 0 0 4px rgba(179,64,42,.12)}
+.bar{flex:1;height:2px;background:var(--line)}
+.agents{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:1rem;margin-top:.8rem}
+.agent{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:1rem}
+.agent .head{display:flex;align-items:center;gap:.7rem;margin-bottom:.7rem}
+.agent .name{font-weight:600}
+.agent small{display:block;color:var(--muted);font-weight:400;font-size:.75rem}
+.agent .detail{color:var(--muted);font-size:.85rem}
+.review{display:grid;grid-template-columns:minmax(230px,320px) 1fr minmax(240px,330px);gap:1.2rem;align-items:start}
+.files{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.8rem}
+.file{display:flex;width:100%;justify-content:space-between;gap:1rem;border:0;background:none;text-align:left;padding:.5rem .4rem;border-radius:4px;cursor:pointer;font-size:.85rem}
+.file:hover{background:#f1efe9}
+.file.on{background:rgba(95,122,97,.1)}
+.file span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fv{color:var(--muted);font-size:.72rem}
+.preview{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:1.2rem;min-height:420px;white-space:pre-wrap;font-size:.88rem}
+.notes{display:grid;gap:.7rem}
+.note{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--red);border-radius:4px;padding:.8rem}
+.note.ok{border-left-color:var(--green)}
+.note .who{color:var(--muted);font-size:.78rem}
+.note .txt{margin-top:.2rem}
+.decision{display:flex;gap:.8rem;align-items:center;justify-content:flex-end;margin-top:1.5rem}
+button.primary{border:0;background:var(--ink);color:var(--paper);padding:.55rem 1.2rem;border-radius:4px;cursor:pointer}
+button.ghost{border:1px solid var(--line);background:#fff;color:var(--ink);padding:.55rem 1.2rem;border-radius:4px;cursor:pointer}
+button.danger{border:1px solid rgba(179,64,42,.4);background:rgba(179,64,42,.08);color:var(--red);padding:.55rem 1.2rem;border-radius:4px;cursor:pointer}
+textarea{width:100%;min-height:68px;border:1px solid var(--line);border-radius:5px;padding:.6rem;font:inherit;resize:vertical}
+.muted{color:var(--muted)}.empty{padding:3rem;text-align:center;color:var(--muted)}
+@media(max-width:900px){.grid,.review{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">笔阵<small>mock pipeline ui</small></div>
+  <nav>
+    <button class="tab active" data-page="dashboard">仪表盘</button>
+    <button class="tab" data-page="flow">工作进程</button>
+    <button class="tab" data-page="review">审批 <span id="approval-badge"></span></button>
+    <button class="ghost" onclick="resetDemo()">重置演示</button>
+  </nav>
+</header>
+<main>
+  <section id="dashboard" class="page active"></section>
+  <section id="flow" class="page"></section>
+  <section id="review" class="page"></section>
+</main>
+
+<script>
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+let DATA=null, selectedFile=null;
+
+function goto(page){
+  $$('.tab').forEach(x=>x.classList.toggle('active',x.dataset.page===page));
+  $$('.page').forEach(x=>x.classList.toggle('active',x.id===page));
+  window.scrollTo(0,0);
+}
+$$('.tab[data-page]').forEach(t=>t.onclick=()=>goto(t.dataset.page));
+
+function fmt(n,d=1){return n==null?'—':Number(n).toFixed(d)}
+function time(v){return (v||'').replace('T',' ').slice(5,16)}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+
+function latestByRole(tasks){
+  const map={};
+  for(const t of tasks) map[t.role]=t;
+  return map;
+}
+function avg(feedbacks,role){
+  const rows=feedbacks.filter(f=>f.reader_role===role);
+  return rows.length?rows.reduce((s,f)=>s+(f.score||0),0)/rows.length:null;
+}
+function redCards(){
+  if(DATA.approval?.payload?.red_cards) return DATA.approval.payload.red_cards;
+  return [];
+}
+
+function renderDashboard(){
+  const b=DATA.book,w=DATA.workflow,a=DATA.approval;
+  const pct=b?Math.min(100,(DATA.chapters.reduce((s,c)=>s+c.words,0)/b.target_words)*100):0;
+  const male=avg(DATA.feedbacks,'reader-m'), female=avg(DATA.feedbacks,'reader-f');
+  $('#dashboard').innerHTML=`
+    <div class="kicker">dashboard</div>
+    <h1>仪表盘</h1>
+    <div class="pbar"><i style="width:${pct}%"></i></div>
+    <div class="muted" style="font-size:.82rem">${b?`${fmt(DATA.chapters.reduce((s,c)=>s+c.words,0)/10000,1)} 万 / ${fmt(b.target_words/10000,0)} 万 · ${pct.toFixed(1)}%`:'暂无书籍'}</div>
+    <div class="grid">
+      <div class="card"><div class="label">当前进度</div><div class="num">${w?`第 ${w.volume} 卷`:''}<small> ${w?`第 ${w.batch} 批`:''}</small></div><div class="sub">${w?w.state:''}</div></div>
+      <div class="card"><div class="label">本批成本</div><div class="num">¥${fmt(w?.cost_yuan,2)}</div><div class="sub">预算 ¥${w?.config?.batch?.budget_yuan??'—'}</div></div>
+      <div class="card"><div class="label">循环轮次</div><div class="num">${w?.loop_round??0}<small> / ${w?.config?.batch?.loop_max??'—'}</small></div><div class="sub">人工可设定上限</div></div>
+      <div class="card"><div class="label">审稿红牌</div><div class="num ${redCards().length?'':'done'}">${redCards().length}</div><div class="sub">${redCards().length?'需人工确认':'无红牌'}</div></div>
+      <div class="card"><div class="label">男读者均分</div><div class="num">${fmt(male,1)}</div><div class="sub">最近一轮反馈</div></div>
+      <div class="card"><div class="label">女读者均分</div><div class="num">${fmt(female,1)}</div><div class="sub">最近一轮反馈</div></div>
+      <div class="card"><div class="label">章节数</div><div class="num">${DATA.chapters.length}</div><div class="sub">数据库已登记</div></div>
+      <div class="card"><div class="label">审批状态</div><div class="num">${a?.decision==='pending'?'待审':a?.decision==='approved'?'已通过':a?.decision==='rejected'?'已驳回':'—'}</div><div class="sub">${a?.payload?.reason??''}</div></div>
+    </div>
+    <div class="card pane"><h2>项目池</h2>
+      <table><tr><th>书名</th><th>工作流</th><th>状态</th><th>更新时间</th><th></th></tr>
+      <tr><td><b>${esc(b?.title??'')}</b></td><td>#${w?.id??''} · ${w?.kind??''}</td><td><span class="status ${w?.state??''}">${w?.state??''}</span></td><td>${time(w?.updated_at)}</td><td><button class="ghost" onclick="goto('flow')">查看</button></td></tr>
+      </table></div>`;
+}
+
+function renderFlow(){
+  const w=DATA.workflow,b=DATA.book;
+  const stage=w?.state==='done'?3:w?.state==='waiting_approval'?2:w?.state==='revision'?1:0;
+  const stages=['写作/修订','阅读与审稿','循环判定','人工/完成'];
+  $('#flow').innerHTML=`
+    <div class="kicker">workflow #${w?.id??''}</div>
+    <h1>${esc(b?.title??'')}</h1>
+    <div class="rail">${stages.map((s,i)=>`${i?'<div class="bar"></div>':''}<div class="stage ${i<stage?'done':i===stage?'now':''}"><span class="dot"></span>${s}</div>`).join('')}</div>
+    <div class="grid">
+      <div class="card"><div class="label">状态</div><div class="num">${w?.state??''}</div><div class="sub">loop ${w?.loop_round??0}</div></div>
+      <div class="card"><div class="label">任务数</div><div class="num">${DATA.tasks.length}</div><div class="sub">author/reader/reviewer/archivist</div></div>
+      <div class="card"><div class="label">章节配置</div><div class="num">${w?.config?.chapters?.length??0}</div><div class="sub">${(w?.config?.chapters??[]).join(', ')}</div></div>
+      <div class="card"><div class="label">成本</div><div class="num">¥${fmt(w?.cost_yuan,2)}</div><div class="sub">MockRunner 估算</div></div>
+    </div>
+    <div class="card pane"><h2>Agent 任务</h2><table>
+      <tr><th>ID</th><th>角色</th><th>状态</th><th>tokens</th><th>成本</th><th>产物</th></tr>
+      ${DATA.tasks.map(t=>`<tr><td>${t.id}</td><td>${esc(t.role)}</td><td><span class="status ${t.status}">${t.status}</span></td><td>${t.tokens??''}</td><td>¥${fmt(t.cost_yuan,2)}</td><td><span class="muted">${esc((t.result_ref||'').split(/[\\\\/]/).pop())}</span></td></tr>`).join('')}
+    </table></div>
+    <div class="card pane" style="margin-top:1rem"><h2>事件时间线</h2><table>
+      <tr><th>时间</th><th>事件</th><th>信息</th></tr>
+      ${DATA.events.map(e=>`<tr><td>${time(e.ts)}</td><td>${esc(e.type)}</td><td class="muted">${esc(e.payload_json||'')}</td></tr>`).join('')}
+    </table></div>`;
+}
+
+function renderReview(){
+  const a=DATA.approval,b=DATA.book,w=DATA.workflow;
+  const files=DATA.files;
+  if(!selectedFile&&files.length) selectedFile=files.find(f=>f.path.includes('修订稿'))?.path||files[0].path;
+  const file=files.find(f=>f.path===selectedFile);
+  const feedbacks=DATA.feedbacks;
+  $('#review').innerHTML=`
+    <div class="kicker">review</div>
+    <h1>${esc(b?.title??'')} · 第 ${w?.batch??''} 批</h1>
+    <div class="muted">${a?.payload?.reason??'当前没有待审批项'}</div>
+    <div class="review" style="margin-top:1.2rem">
+      <div class="files">
+        <h2>生成文件</h2>
+        ${files.map(f=>`<button class="file ${f.path===selectedFile?'on':''}" onclick="selectFile('${f.path}')"><span>${esc(f.path)}</span><span class="fv">${f.size} B</span></button>`).join('')}
+      </div>
+      <div class="preview">${file?`<b>${esc(file.path)}</b>\n\n${esc(file.content)}`:'暂无文件'}</div>
+      <div class="notes">
+        <h2>意见</h2>
+        ${feedbacks.map(f=>`<div class="note ok"><div class="who">${esc(f.reader_role)} · 均分 ${fmt(f.score,1)} · 弃读 ${esc(f.abandon_risk)}</div><div class="txt">${esc((f.payload?.comments??[]).map(c=>c.note).join(' / '))}</div></div>`).join('')}
+        ${(a?.payload?.red_cards??[]).map(c=>`<div class="note"><div class="who">红牌 · ${esc(c.type)} · 第 ${c.chapter} 章</div><div class="txt"><b>${esc(c.quote)}</b> → ${esc(c.fix_hint)}</div></div>`).join('')}
+      </div>
+    </div>
+    <div class="card pane" style="margin-top:1.2rem"><h2>人工决策</h2>
+      <textarea id="note" placeholder="人工批注：需要保留/修改的方向">${esc(a?.note??'')}</textarea>
+      <div class="decision"><span id="msg" class="muted"></span>
+        <button class="danger" onclick="decide('rejected')">驳回返修</button>
+        <button class="primary" onclick="decide('approved')">通过并继续</button>
+      </div></div>`;
+}
+
+function selectFile(path){selectedFile=path;renderReview()}
+
+async function decide(decision){
+  const note=$('#note')?.value||'';
+  const res=await fetch(`/api/approvals/${DATA.approval.id}/decision`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({decision,note})});
+  DATA=await res.json();
+  if(res.ok){goto('flow');}else{alert(DATA.error)}
+  render();
+}
+async function resetDemo(){await fetch('/api/demo/reset');await load()}
+
+function render(){
+  $('#approval-badge').textContent=DATA.approval?.decision==='pending'?'●':'';
+  renderDashboard();renderFlow();renderReview();
+}
+async function load(){
+  const res=await fetch('/api/state');DATA=await res.json();render();
+}
+load();setInterval(load,3000);
+</script>
+</body>
+</html>

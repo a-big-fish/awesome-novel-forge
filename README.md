@@ -33,3 +33,24 @@ python scripts\demo_m0.py
 - M1:把 `MockRunner` 换成 `CodexRunner`,接入真实 `codex exec`
 - M2:补 FastAPI + SSE,把 `demo/index.html` 接到 SQLite 真数据
 - M3:调研与 epub 拆书工作流
+
+## UI(接入 mock 流程)
+
+```powershell
+cd E:\novels\multi-agent-novel-creator
+python -m orchestrator.server
+```
+
+打开 <http://127.0.0.1:8642>。
+
+- 仪表盘读取 `db/ui-demo.db`
+- 工作进程页展示任务与事件时间线
+- 审批页读取工作区生成的稿件 / 反馈包 / 摘要
+- “重置演示”会重建一份停在人工审批门的 mock 流程
+- 审批按钮会驱动 MockRunner 继续执行状态机
+
+API:
+
+- `GET /api/state`
+- `POST /api/approvals/{id}/decision`
+- `GET /api/demo/reset`
