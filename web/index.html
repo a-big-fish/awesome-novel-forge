@@ -217,7 +217,7 @@ function renderReview(){
 
 function selectFile(path){selectedFile=path;renderReview()}
 
-let MARKET=[], MARKET_JOBS=[], selectedMarket=null;
+let MARKET=[], MARKET_JOBS=[], selectedMarket=null, MARKET_LOADING=false;
 
 function inlineMarkdown(s){
   return esc(s).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>');
@@ -260,14 +260,14 @@ function marketStatus(job){
 function renderMarket(){
   const report=MARKET.find(r=>r.id===selectedMarket)||MARKET[0];
   const job=MARKET_JOBS[0];
-  const busy=MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running');
+  const busy=MARKET_LOADING||MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running');
   $('#market').innerHTML=`
     <div class="kicker">market research</div>
     <div style="display:flex;justify-content:space-between;align-items:end;gap:1rem">
       <div><h1>市场风向</h1><div class="muted" style="font-size:.84rem">由市场调研 Agent 汇总番茄首页黑马、热点词云与榜单趋势。</div></div>
       <div style="display:flex;align-items:center;gap:.7rem">
         <span class="muted" style="font-size:.78rem">${job?marketStatus(job):'暂无任务'}</span>
-        <button class="primary" ${busy?'disabled':''} onclick="generateMarket()">生成最新报告</button>
+        <button class="primary" ${busy?'disabled':''} onclick="generateMarket()">${busy ? '生成中...' : '生成最新报告'}</button>
       </div>
     </div>
     <div class="market-grid">
@@ -285,10 +285,16 @@ function renderMarket(){
 function selectMarket(id){selectedMarket=id;renderMarket()}
 
 async function generateMarket(){
-  const res=await fetch('/api/market/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
-  const data=await res.json();
-  if(!res.ok){alert(data.error||'生成任务创建失败');return}
-  selectedMarket=null; await loadMarket();
+  if(MARKET_LOADING || MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running')) return;
+  MARKET_LOADING=true; renderMarket();
+  try {
+    const res=await fetch('/api/market/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    const data=await res.json();
+    if(!res.ok){alert(data.error||'生成任务创建失败');return}
+    selectedMarket=null; await loadMarket();
+  } finally {
+    MARKET_LOADING=false; renderMarket();
+  }
 }
 async function decide(decision){
   const note=$('#note')?.value||'';
