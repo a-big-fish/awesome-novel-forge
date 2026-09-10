@@ -44,6 +44,7 @@ python -m orchestrator.server
 打开 <http://127.0.0.1:8642>。
 
 - 仪表盘读取 `db/ui-demo.db`
+- 市场风向页读取 `E:/novels/番茄小说热点风向报告_*.md`
 - 工作进程页展示任务与事件时间线
 - 审批页读取工作区生成的稿件 / 反馈包 / 摘要
 - “重置演示”会重建一份停在人工审批门的 mock 流程
@@ -52,5 +53,6 @@ python -m orchestrator.server
 API:
 
 - `GET /api/state`
+- `GET /api/market`
 - `POST /api/approvals/{id}/decision`
 - `GET /api/demo/reset`

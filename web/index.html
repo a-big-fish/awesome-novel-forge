@@ -68,7 +68,26 @@ button.ghost{border:1px solid var(--line);background:#fff;color:var(--ink);paddi
 button.danger{border:1px solid rgba(179,64,42,.4);background:rgba(179,64,42,.08);color:var(--red);padding:.55rem 1.2rem;border-radius:4px;cursor:pointer}
 textarea{width:100%;min-height:68px;border:1px solid var(--line);border-radius:5px;padding:.6rem;font:inherit;resize:vertical}
 .muted{color:var(--muted)}.empty{padding:3rem;text-align:center;color:var(--muted)}
-@media(max-width:900px){.grid,.review{grid-template-columns:1fr}}
+.market-grid{display:grid;grid-template-columns:280px 1fr;gap:1rem;align-items:start;margin-top:1.2rem}
+.market-list,.market-body{background:var(--card);border:1px solid var(--line);border-radius:6px}
+.market-list{padding:.8rem 0;max-height:min(72vh,720px);overflow:auto}
+.market-item{display:block;width:100%;text-align:left;border:0;background:none;font:inherit;color:var(--ink);padding:.65rem 1rem;cursor:pointer;border-left:2px solid transparent}
+.market-item:hover{background:var(--paper)}
+.market-item.on{background:var(--paper);border-left-color:var(--red);font-weight:600}
+.market-item small{display:block;color:var(--muted);font-size:.74rem;font-weight:400}
+.market-body{padding:1.2rem 1.4rem;max-height:min(72vh,720px);overflow:auto}
+.market-body h1,.market-body h2,.market-body h3{font-size:1.1rem;margin:1.2rem 0 .6rem}
+.market-body h1:first-child{margin-top:0}
+.market-body p,.market-body li{font-size:.9rem;color:var(--ink)}
+.market-body ul,.market-body ol{padding-left:1.4rem;margin:.4rem 0 .9rem}
+.market-body blockquote{border-left:3px solid var(--line);margin:.8rem 0;padding:.2rem 0 .2rem .8rem;color:var(--muted);font-size:.88rem}
+.market-body hr{border:0;border-top:1px solid var(--line);margin:1.2rem 0}
+.market-body table{width:100%;border-collapse:collapse;font-size:.82rem;margin:.6rem 0 1rem}
+.market-body th,.market-body td{border-bottom:1px solid var(--line);padding:.45rem .5rem;text-align:left}
+.market-body th{color:var(--muted);font-weight:500}
+.market-empty{padding:2.5rem;text-align:center;color:var(--muted)}
+@media(max-width:900px){.grid,.review{grid-template-columns:1fr}.market-grid{grid-template-columns:1fr}.market-list,.market-body{max-height:none}}
+
 </style>
 </head>
 <body>
@@ -76,6 +95,7 @@ textarea{width:100%;min-height:68px;border:1px solid var(--line);border-radius:5
   <div class="brand">笔阵<small>mock pipeline ui</small></div>
   <nav>
     <button class="tab active" data-page="dashboard">仪表盘</button>
+    <button class="tab" data-page="market">市场风向</button>
     <button class="tab" data-page="flow">工作进程</button>
     <button class="tab" data-page="review">审批 <span id="approval-badge"></span></button>
     <button class="ghost" onclick="resetDemo()">重置演示</button>
@@ -83,6 +103,7 @@ textarea{width:100%;min-height:68px;border:1px solid var(--line);border-radius:5
 </header>
 <main>
   <section id="dashboard" class="page active"></section>
+  <section id="market" class="page"></section>
   <section id="flow" class="page"></section>
   <section id="review" class="page"></section>
 </main>
@@ -196,6 +217,59 @@ function renderReview(){
 
 function selectFile(path){selectedFile=path;renderReview()}
 
+let MARKET=[], selectedMarket=null;
+
+function inlineMarkdown(s){
+  return esc(s).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>');
+}
+
+function markdownToHtml(md){
+  const lines=md.replace(/\r\n/g,'\n').split('\n');
+  let out=[], list=null, table=null;
+  const closeList=()=>{if(list){out.push(`<${list.type}>${list.items.map(x=>`<li>${inlineMarkdown(x)}</li>`).join('')}</${list.type}>`);list=null}};
+  const closeTable=()=>{if(table){out.push('<table>'+table.map((r,i)=>`<tr>${r.map(c=>`<${i?'td':'th'}>${inlineMarkdown(c)}</${i?'td':'th'}>`).join('')}</tr>`).join('')+'</table>');table=null}};
+  for(const raw of lines){
+    const line=raw.trim();
+    if(line.startsWith('|')&&line.endsWith('|')){
+      const cells=line.slice(1,-1).split('|').map(x=>x.trim());
+      if(cells.every(x=>/^:?-{2,}:?$/.test(x))) continue;
+      closeList(); table=table||[]; table.push(cells); continue;
+    }
+    closeTable();
+    if(!line){closeList();continue}
+    if(line==='---'){closeList();out.push('<hr>');continue}
+    const h=line.match(/^(#{1,6})\s+(.*)$/);
+    if(h){closeList();out.push(`<h${Math.min(h[1].length+1,5)}>${inlineMarkdown(h[2])}</h${Math.min(h[1].length+1,5)}>`);continue}
+    const ul=line.match(/^[-*]\s+(.*)$/);
+    if(ul){if(!list||list.type!=='ul'){closeList();list={type:'ul',items:[]}}list.items.push(ul[1]);continue}
+    const ol=line.match(/^\d+\.\s+(.*)$/);
+    if(ol){if(!list||list.type!=='ol'){closeList();list={type:'ol',items:[]}}list.items.push(ol[1]);continue}
+    if(list){out.push(`<${list.type}>${list.items.map(x=>`<li>${inlineMarkdown(x)}</li>`).join('')}</${list.type}>`);list=null}
+    out.push(`<p>${inlineMarkdown(line)}</p>`);
+  }
+  closeList();closeTable();
+  return out.join('');
+}
+
+function renderMarket(){
+  const report=MARKET.find(r=>r.id===selectedMarket)||MARKET[0];
+  $('#market').innerHTML=`
+    <div class="kicker">market research</div>
+    <h1>市场风向</h1>
+    <div class="market-grid">
+      <div class="market-list">
+        <h2 style="padding:0 1rem">报告</h2>
+        ${MARKET.map(r=>`<button class="market-item ${r.id===report?.id?'on':''}" onclick="selectMarket('${esc(r.id)}')"><span>${esc(r.title)}</span><small>${esc(r.date)} · ${fmt(r.size/1024,1)} KB</small></button>`).join('')}
+        <p class="muted" style="padding:.8rem 1rem 0;font-size:.78rem">后续可在此挂接选书清单与 epub 书源库。</p>
+      </div>
+      <div class="market-body">
+        ${report?`<h2>${esc(report.title)}</h2><div class="muted" style="font-size:.78rem;margin-bottom:1rem">${esc(report.path)}</div><div>${markdownToHtml(report.content)}</div>`:'<div class="market-empty">暂无市场报告</div>'}
+      </div>
+    </div>`;
+}
+
+function selectMarket(id){selectedMarket=id;renderMarket()}
+
 async function decide(decision){
   const note=$('#note')?.value||'';
   const res=await fetch(`/api/approvals/${DATA.approval.id}/decision`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({decision,note})});
@@ -207,12 +281,15 @@ async function resetDemo(){await fetch('/api/demo/reset');await load()}
 
 function render(){
   $('#approval-badge').textContent=DATA.approval?.decision==='pending'?'●':'';
-  renderDashboard();renderFlow();renderReview();
+  renderDashboard();renderMarket();renderFlow();renderReview();
+}
+async function loadMarket(){
+  const res=await fetch('/api/market');const data=await res.json();MARKET=data.reports||[];renderMarket();
 }
 async function load(){
   const res=await fetch('/api/state');DATA=await res.json();render();
 }
-load();setInterval(load,3000);
+load();loadMarket();setInterval(load,3000);
 </script>
 </body>
 </html>

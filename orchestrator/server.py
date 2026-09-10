@@ -12,6 +12,7 @@ from worker.engine import BatchEngine
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
 DB = ROOT / "db" / "ui-demo.db"
+NOVELS_ROOT = pathlib.Path(__import__("os").environ.get("NOVELS_ROOT", ROOT.parent))
 
 
 def rows(con, sql, args=()):
@@ -82,6 +83,23 @@ def api_state():
         con.close()
 
 
+
+def market_reports():
+    """列出 novels 根目录下的市场风向报告(MVP 先直接读取 Markdown)。"""
+    reports = []
+    for p in sorted(NOVELS_ROOT.glob("番茄小说热点风向报告_*.md"), reverse=True):
+        date = p.stem.rsplit("_", 1)[-1]
+        reports.append({
+            "id": p.stem,
+            "title": f"番茄热点风向报告 · {date}",
+            "date": date,
+            "path": str(p),
+            "size": p.stat().st_size if p.exists() else 0,
+            "content": read_text(p),
+        })
+    return reports
+
+
 def reset_demo():
     if DB.exists():
         DB.unlink()
@@ -108,6 +126,8 @@ class Handler(SimpleHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if path == "/api/state":
             return self.send_json(api_state())
+        if path == "/api/market":
+            return self.send_json({"reports": market_reports()})
         if path == "/api/demo/reset":
             return self.send_json(reset_demo())
         return super().do_GET()
