@@ -1,7 +1,7 @@
 # 笔阵 · 多 Agent 小说工场 —— 项目架构
 
-> 版本 v1.1(2026-09-09)
-> 一句话:用「配置驱动的状态机 + codex exec 无头会话 + SQLite 状态库」编排七个角色,把长篇小说生产拆成可观测、可审批、可回滚的流水线。
+> 版本 v1.2(2026-09-10)
+> 一句话:用「配置驱动的状态机 + codex exec 无头会话 + SQLite 状态库」编排作者、读者、审稿人与辅助 Agent,把长篇小说生产拆成可观测、可审批、可回滚的流水线。
 > 选型说明:凡标注【默认】的决策(队列/修订角色/前端路线)为推荐方案,已按此落笔;如需调整只改对应小节。
 
 ---
@@ -22,7 +22,7 @@
 ┌──────────────▼──────────────┐        ┌──────┴──────────┐
 │   SQLite (唯一事实来源)       │        │ 作品工作区        │
 │   books/workflows/tasks/     │        │ E:\novels\<书名>\ │
-│   events/feedbacks/          │        │ canon/ 稿件 反馈  │
+│   events/feedbacks/          │        │ 中文创作目录 + 反馈目录  │
 │   approvals/costs            │        └─────────────────┘
 └─────────────────────────────┘
 ```
@@ -30,7 +30,7 @@
 三条铁律:
 1. **编排器零智能**:只做状态流转、进程管理、事件落库。所有"聪明"都在 Agent 的提示词里。
 2. **数据库是唯一事实来源**:进程可死可重启,状态不丢;会话上下文活在 Codex 会话文件里,库中只存指针。
-3. **Agent 互不直连**:一切协作通过 文件系统(canon/manuscripts/reviews)+ 数据库 传递。
+3. **Agent 互不直连**:一切协作通过 文件系统(创作资料/正文章节/读者反馈/审稿反馈)+ 数据库 传递。
 
 ---
 
@@ -50,10 +50,10 @@ E:\novels\multi-agent-novel-creator\
 │   └── events.py                 # task_events 写入 + SSE 广播
 ├── worker/                       # 执行层(M0 同步 mock,M1 接 codex exec)
 │   ├── __main__.py               # 入口:轮询 tasks 表领取任务
-│   ├── engine.py                 # 三条状态机:research / batch / volume_end
+│   ├── engine.py                 # 批状态机:创作/阅读审稿/返修/人工确认
 │   ├── runner.py                 # codex exec 子进程:启动/超时/重试/JSONL 解析
-│   ├── guards.py                 # 三护栏:红牌熔断 / 轮数上限 / 预算熔断
-│   ├── merger.py                 # 反馈包合并(读者×N + 审稿 → feedback-pack)
+│   ├── guards.py                 # 护栏:预算熔断 / 轮数上限 / 自动达标;红牌触发返修
+│   ├── merger.py                 # 反馈包合并(读者×N + 审稿 → 审稿反馈)
 │   └── epub.py                   # ebooklib 拆 epub → 分章 txt(拆书预处理)
 ├── agents/
 │   ├── loader.py                 # 按 book.yaml 实例化人格,拼装 codex exec 参数
@@ -89,20 +89,20 @@ E:\novels\multi-agent-novel-creator\
 ```
 E:\novels\<书名>\
 ├── book.yaml                     # 本书配置(覆盖 defaults):目标字数/卷数/循环上限/预算/读者数
-├── canon/                        # 故事圣经(事实源,git 版本化)
-│   ├── worldview.md              # 世界观与规则
-│   ├── characters.yaml           # 人物卡(状态随剧情更新)
-│   ├── foreshadowing.yaml        # 伏笔台账:埋设章节 → 回收状态(审稿人核对用)
-│   ├── style.md                  # 文风样本与禁忌(锁文风,防漂移)
-│   ├── fusion/                   # 拆书融合档案(analyst 产出,只提结构要素)
-│   └── summaries/                # 每章摘要(archivist 维护 = 作者跨批上下文)
+├── 世界观/                        # 世界观、规则、时间线、力量/社会体系
+├── 角色档案/                      # 人物卡、关系、状态随剧情更新
+├── 大纲/                          # 卷纲、章纲、伏笔台账(author 可改,git diff 可审)
+├── 风格指南/                      # 文风样本、禁忌、平台适配风格
+├── 正文章节/                      # v01/b01/ch01_草稿.md · ch01_修订稿.md
+├── 读者反馈/                      # reader-m1/round1.json 等读者 JSON/MD
+├── 审稿反馈/                      # reviewer.json 与 merger 反馈汇总(作者修订输入)
+├── _创作进程.md                  # 批次、修订轮次、人工确认状态
+├── _记忆文档.md                  # 前情、人物状态、伏笔(作者跨批上下文)
+├── 全书简介.md                    # 对外展示简介
+├── 作品信息.md                    # 标题、平台、目标字数、标签、配置
+├── 拆书总纲.md                    # 融合爆款的结构要素,不复制原文表达
 ├── sources/                      # 书源库:人工下载的 .epub + 拆书状态标记
-├── outline/                      # 卷纲/章纲(author 可改,git diff 可审,改走审批)
 ├── reports/                      # 调研 Agent 产出:风向报告、选书清单
-├── manuscripts/                  # v01/b01/ch01_草稿.md · ch01_修订稿.md
-├── reviews/                      # b01-reader-m1.json · b01-reviewer.json
-├── feedback-pack/                # merger 合并后的反馈包(作者修订的唯一输入)
-├── final/                        # 人工终审通过的定稿
 └── .state/                       # 本书 DB 指针、当前 workflow 快照(编排器私有)
 ```
 
@@ -121,12 +121,12 @@ E:\novels\番茄小说热点风向报告_*.md       # 调研产物(历史存档,
 | 角色 | 职责 | 会话策略 | sandbox | 写权限 |
 |---|---|---|---|---|
 | researcher 调研员 | 抓番茄榜单/词云 → 风向报告 → 选书清单 | 每次新会话 | **放宽(需联网)** | reports/ |
-| analyst 拆书员 | epub → 世界观/角色/节奏/爽点 融合档案 | 每本书新会话 | workspace-write | canon/fusion/ |
-| author 作者 | 章节写作、按反馈修订、整卷优化、canon 维护 | 批内复用会话,跨批新会话+摘要层 | workspace-write | manuscripts/ canon/ |
-| reader-m ×N | 男频视角初读,输出评分+意见 JSON | **永远新会话**,不读大纲 | read-only | reviews/ |
-| reader-f ×N | 女频视角初读,同上 | 同上 | read-only | reviews/ |
-| reviewer 审稿人 | 连续性/伏笔台账核对,红牌否决制 | 每批新会话 | read-only | reviews/ |
-| archivist 归档员 | 章节摘要、canon 版本化、git commit | 小任务新会话 | workspace-write | canon/ summaries/ git |
+| analyst 拆书员 | epub → 世界观/角色/节奏/爽点 融合档案 | 每本书新会话 | workspace-write | 拆书总纲.md / 角色档案/ |
+| author 作者 | 章节写作、按反馈修订、整卷优化、记忆维护 | 批内复用会话,跨批新会话+摘要层 | workspace-write | 正文章节/ 世界观/ 角色档案/ 大纲/ 风格指南/ _记忆文档.md |
+| reader-m ×N | 男频视角初读,输出评分+意见 JSON | **永远新会话**,不读大纲 | read-only | 读者反馈/ |
+| reader-f ×N | 女频视角初读,同上 | 同上 | read-only | 读者反馈/ |
+| reviewer 审稿人 | 连续性/伏笔台账核对,输出红牌 | 每批新会话 | read-only | 审稿反馈/ |
+| archivist 归档员 | 章节摘要、记忆文档维护、git commit | 小任务新会话 | workspace-write | _记忆文档.md git |
 
 要点:
 - 读者/审稿人**机械性失忆**:永不 resume,每次全新会话读稿,保证"初读体验"。
@@ -156,14 +156,12 @@ research → report(落 reports/) → 选书清单 → [人工门①: 人工搜�
 | drafting | author 完成 | archivist 写摘要;fanout 读者×N + 审稿 | feedback |
 | feedback | 全部读者完成 | merger 合并反馈包 | review |
 | review | reviewer 完成 | guards 评估(红牌/均分) | loop_decide |
-| loop_decide | 无红牌 且 均分≥阈值 | archivist commit;下一批入队 | done |
-| loop_decide | 未达标 且 轮数<上限 | 修订任务(author,输入=反馈包) | revision |
+| loop_decide | 轮数<上限 且 红牌或均分未达标 | 修订任务(author,输入=反馈汇总) | revision |
 | revision | author 完成 | 重新 fanout 读者+审稿 | feedback |
-| loop_decide | 红牌 ∨ 轮数≥上限 ∨ 超预算 | 建审批单,流水线暂停 | waiting_approval |
-| waiting_approval | 人工通过 | archivist commit | done |
-| waiting_approval | 人工驳回 | 修订任务(带人工批注) | revision |
+| loop_decide | 均分≥阈值且无红牌;或轮数≥上限 / 超预算 | 建审批单,流水线暂停 | waiting_approval |
+| waiting_approval | 人工确认 | archivist commit | done |
 
-护栏三条件(任一触发即停):红牌强制人工;循环轮数达 `loop_max`(默认 3);单批成本超 `budget_yuan`。
+MVP 不提供驳回返修:人工只在循环结束后确认。红牌会继续进入下一轮返修;轮数达 `loop_max`、预算超限或达标时进入人工确认。
 
 ### 3.3 workflow: volume_end(卷末)
 ```
@@ -242,9 +240,9 @@ canon_versions(id, book_id, path, git_commit, note)
 | POST /api/books | 开书向导提交 → 生成目录树 + book.yaml + 注册 DB |
 | POST /api/books/{id}/batches | 入队一批(章节范围可选) |
 | GET /api/dashboard/summary | 仪表盘聚合:字数/卷进度/红牌/评分趋势/成本 |
-| GET /api/books/{id}/files | 审批页文件树(扫 manuscripts/canon/feedback-pack) |
+| GET /api/books/{id}/files | 审批页文件树(扫创作目录/反馈目录/根记忆文档) |
 | GET /api/tasks/{id}/events | SSE 实时事件流(进程页时间线) |
-| POST /api/approvals/{id} | 审批:approve / reject(+人工批注) |
+| POST /api/approvals/{id} | MVP 仅人工确认 approve(+备注) |
 | POST /api/research | 触发调研工作流 |
 | POST /api/sources | 注册 epub 到书源库并入队拆书 |
 | GET /api/reports/{id} | 风向报告/选书清单内容 |
@@ -255,7 +253,7 @@ canon_versions(id, book_id, path, git_commit, note)
 人工/上批 → 入队 batch
   worker: author task(codex exec, 批内 resume)──► 逐章落 manuscripts/
   worker: archivist 写 summaries → fanout reader-m×2 / reader-f×2 / reviewer(并行,全 read-only)
-  worker: merger 合并 feedback-pack/bXX_反馈汇总.md + guards 评估
+  worker: merger 合并 审稿反馈/bXX/反馈汇总.md + guards 评估
   ├─ 达标 → archivist git commit → 下一批入队
   └─ 未达标/红牌/超预算 → approvals 表插单 → 仪表盘红点 → 人工审批
         approve → 下一批;reject → revision 任务(带批注)→ 回 feedback
@@ -291,7 +289,7 @@ canon_versions(id, book_id, path, git_commit, note)
 
 | 风险 | 对策 |
 |---|---|
-| 作者 Agent 长篇后文风漂移 | 跨批必新会话 + canon/summaries 摘要层;style.md 锁定文风样本 |
+| 作者 Agent 长篇后文风漂移 | 跨批必新会话 + _记忆文档.md 摘要层;风格指南/ 锁定文风样本 |
 | 多读者意见互相矛盾 | 反馈包由 merger 合并(不做仲裁),矛盾点列为作者"酌情"项 |
 | 成本失控 | 预算字段贯穿 book.yaml/tasks/仪表盘,超预算熔断 |
 | 拆书版权 | 融合档案只提炼结构要素,原文不进 canon、不进正文语料 |

@@ -19,7 +19,7 @@ if not book or book["title"] != "雾锁长河":
 book_dir = pathlib.Path(book["dir"])
 
 wf_id = state.create_workflow(con, book["id"], "batch", volume=1, batch=1,
-    config={"chapters": [1, 2, 3, 4]})
+    config={"chapters": [1, 2, 3, 4], "batch": {"loop_max": 2}})
 print(f"[1] 批工作流 #{wf_id} 入队(第1卷 第1批 ch01-04,循环上限3,预算15元)")
 
 wf = state.get_workflow(con, wf_id)
@@ -51,4 +51,4 @@ print(f"[6] 本批字数 {words} · 成本 {cost:.2f} 元 · git log:")
 r = __import__("subprocess").run(["git", "log", "--oneline"], cwd=book_dir,
                                  capture_output=True, text=True, encoding="utf-8", errors="replace")
 print("    " + r.stdout.strip().replace("\n", "\n    "))
-print(f"[7] 反馈包: {book_dir / 'feedback-pack' / 'b01'}")
+print(f"[7] 反馈包: {book_dir / '审稿反馈' / 'b01'}")

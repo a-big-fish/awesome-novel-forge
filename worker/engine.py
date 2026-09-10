@@ -16,7 +16,7 @@ class BatchEngine:
         self.book_dir = pathlib.Path(book["dir"])
         self.cfg = json.loads(book["config_json"])
         self.v = wf["volume"]; self.b = wf["batch"]
-        self.manuscripts = self.book_dir / "manuscripts" / f"v{self.v:02d}" / f"b{self.b:02d}"
+        self.manuscripts = self.book_dir / "正文章节" / f"v{self.v:02d}" / f"b{self.b:02d}"
 
     # ---- 任务执行包装:事件 + 成本落库 ----
     def _run_task(self, role, spec, kind_label):
@@ -60,11 +60,11 @@ class BatchEngine:
         state.add_review(self.con, review_task_id, review["verdict"],
                          review["red_cards"], review.get("score"))
         packed = merge_feedback(feedbacks, review,
-                                self.book_dir / "feedback-pack" / f"b{self.b:02d}")
+                                self.book_dir / "审稿反馈" / f"b{self.b:02d}")
         return packed, review
 
     def _archivist_commit(self, note):
-        tid, _ = self._run_task("archivist", "mock:summary", "归档:摘要+canon 版本")
+        tid, _ = self._run_task("archivist", "mock:summary", "归档:摘要+_记忆文档版本")
         try:
             subprocess.run(["git", "add", "-A"], cwd=self.book_dir, check=True,
                            capture_output=True)
@@ -83,9 +83,10 @@ class BatchEngine:
         packed, review = self._collect_feedback(review_task_id)
         cost = state.batch_cost(self.con, self.wf["id"])
         round_no = max(self.wf["loop_round"], 1)
+        wf_cfg = json.loads(wf_config_chapters_raw(self.wf) or "{}")
         decision = evaluate(review["red_cards"], packed["avg"], round_no,
-                            {"loop_max": self.cfg["batch"]["loop_max"],
-                             "budget_yuan": self.cfg["batch"]["budget_yuan"],
+                            {"loop_max": wf_cfg.get("batch", {}).get("loop_max", self.cfg["batch"]["loop_max"]),
+                             "budget_yuan": wf_cfg.get("batch", {}).get("budget_yuan", self.cfg["batch"]["budget_yuan"]),
                              "auto_pass_score": self.cfg["thresholds"]["auto_pass_score"]},
                             cost)
         state.add_event(self.con, self.wf["id"], None, "loop_decide",
@@ -133,8 +134,9 @@ class BatchEngine:
             chapters = wf_config_chapters(wf)
             state.add_event(self.con, wf["id"], None, "phase",
                             {"phase": "revision", "round": wf["loop_round"]})
+            feedback_pack = self.book_dir / "审稿反馈" / f"b{self.b:02d}" / "反馈汇总.md"
             self._run_task("author", "mock:revise",
-                           f"按反馈包修订第 {chapters[0]}–{chapters[-1]} 章(轮 {wf['loop_round']})")
+                           f"按 {feedback_pack.name} 修订第 {chapters[0]}–{chapters[-1]} 章(轮 {wf['loop_round']})")
             for ch in chapters:
                 f = self.manuscripts / f"ch{ch:02d}_修订稿.md"
                 if f.exists():
@@ -148,11 +150,6 @@ class BatchEngine:
                 self._archivist_commit(f"batch-{self.b:02d} 人工通过")
                 state.set_state(self.con, wf["id"], "done")
                 state.add_event(self.con, wf["id"], None, "batch_done", {})
-            elif ap and ap["decision"] == "rejected":
-                state.add_event(self.con, wf["id"], None, "human_reject",
-                                {"note": ap["note"]})
-                state.set_state(self.con, wf["id"], "revision",
-                                loop_round=max(wf["loop_round"], 1) + 1)
             # pending → no-op,等人工
         elif st == "done":
             pass
@@ -170,8 +167,11 @@ class BatchEngine:
             self.step()
         raise RuntimeError("超过 max_steps 仍未停机,检查状态机")
 
+def wf_config_chapters_raw(wf):
+    return wf.get("config_json") or "{}"
+
 def wf_config_chapters(wf):
-    cfg = json.loads(wf["config_json"] or "{}")
+    cfg = json.loads(wf_config_chapters_raw(wf) or "{}")
     ch = cfg.get("chapters", [1, 2, 3, 4])
     return ch
 

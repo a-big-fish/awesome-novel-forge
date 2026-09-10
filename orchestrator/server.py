@@ -27,7 +27,7 @@ def read_text(path, limit=24000):
 
 def collect_files(book_dir):
     book_dir = pathlib.Path(book_dir)
-    folders = ["manuscripts", "reviews", "feedback-pack", "canon/summaries", "canon/fusion"]
+    folders = ["正文章节", "读者反馈", "审稿反馈", "世界观", "角色档案", "大纲", "风格指南"]
     out = []
     for folder in folders:
         base = book_dir / folder
@@ -38,7 +38,12 @@ def collect_files(book_dir):
                 rel = p.relative_to(book_dir).as_posix()
                 out.append({"path": rel, "folder": folder,
                             "size": p.stat().st_size, "content": read_text(p)})
-    return out
+    for name in ["_创作进程.md", "_记忆文档.md", "全书简介.md", "作品信息.md", "拆书总纲.md"]:
+        p = book_dir / name
+        if p.exists():
+            out.append({"path": name, "folder": "根目录", "size": p.stat().st_size,
+                        "content": read_text(p)})
+    return sorted(out, key=lambda x: x["path"])
 
 
 def api_state():
@@ -119,8 +124,8 @@ class Handler(SimpleHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", 0))
             payload = json.loads(self.rfile.read(length) or b"{}")
             decision = payload.get("decision")
-            if decision not in ("approved", "rejected"):
-                raise ValueError("decision 必须是 approved 或 rejected")
+            if decision != "approved":
+                raise ValueError("MVP 审批只支持 approved")
             con = state.connect(DB); state.init_db(con)
             try:
                 state.decide_approval(con, n, decision, payload.get("note", ""))

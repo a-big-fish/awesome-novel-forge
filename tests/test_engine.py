@@ -16,9 +16,9 @@ class TestBatchEngine(unittest.TestCase):
                                                   db_path=db)
         book = dict(self.con.execute("SELECT * FROM books WHERE id=?", (self.book_id,)).fetchone())
         self.wf_id = state.create_workflow(self.con, self.book_id, "batch", 1, 1,
-                                           {"chapters": [1, 2, 3, 4]})
+                                           {"chapters": [1, 2, 3, 4], "batch": {"loop_max": 2}})
         self.engine = BatchEngine(self.con, book, state.get_workflow(self.con, self.wf_id), MockRunner())
-        self.engine.run_until_halt()   # 第一轮:红牌 → waiting_approval
+        self.engine.run_until_halt()   # 第1轮红牌自动返修,第2轮到上限 → waiting_approval
 
     def tearDown(self):
         self.con.close()
@@ -27,19 +27,21 @@ class TestBatchEngine(unittest.TestCase):
     def _wf(self):
         return state.get_workflow(self.con, self.wf_id)
 
-    def test_red_card_halts_for_human(self):
+    def test_red_card_revises_then_loop_max_halts_for_human(self):
+        first = [e for e in state.events(self.con, self.wf_id, 20) if e["type"] == "loop_decide" and json.loads(e["payload_json"]).get("round") == 1][0]
+        self.assertEqual(json.loads(first["payload_json"])["action"], "revise")
         self.assertEqual(self._wf()["state"], "waiting_approval")
         ap = state.pending_approval(self.con, self.wf_id)
         self.assertIsNotNone(ap)
-        self.assertIn("红牌", json.loads(ap["payload_json"])["reason"])
+        self.assertIn("轮数", json.loads(ap["payload_json"])["reason"])
 
-    def test_approve_reject_cycle_reaches_done(self):
+    def test_approve_confirms_batch_and_reaches_done(self):
         ap = state.pending_approval(self.con, self.wf_id)
-        state.decide_approval(self.con, ap["id"], "rejected", "修红牌")
+        state.decide_approval(self.con, ap["id"], "approved", "确认本批")
         BatchEngine(self.con, dict(self.con.execute(
             "SELECT * FROM books WHERE id=?", (self.book_id,)).fetchone()),
             self._wf(), MockRunner()).run_until_halt()
-        self.assertEqual(self._wf()["state"], "done")   # 第2轮无红牌,均分8.6 ≥ 8.5 自动通过
+        self.assertEqual(self._wf()["state"], "done")   # 人工确认后归档
         wf = self._wf()
         self.assertEqual(wf["loop_round"], 2)           # 走了两轮
         tasks = state.tasks_of(self.con, self.wf_id)
@@ -47,12 +49,17 @@ class TestBatchEngine(unittest.TestCase):
         self.assertEqual(roles.count("reader-m"), 4)    # 2读者 × 2轮
         self.assertEqual(roles.count("reviewer"), 2)
         self.assertGreater(state.batch_cost(self.con, self.wf_id), 0)
-        pack = self.book_dir / "feedback-pack" / "b01" / "反馈汇总.json"
+        pack = self.book_dir / "审稿反馈" / "b01" / "反馈汇总.json"
         self.assertTrue(pack.exists())
         packed = json.loads(pack.read_text(encoding="utf-8"))
         self.assertIn("conflicts", packed)              # 矛盾点检测(节奏快慢)
         commits = (self.book_dir / ".git").exists()
         self.assertTrue(commits)
+        for name in ["_创作进程.md", "_记忆文档.md", "全书简介.md", "作品信息.md", "拆书总纲.md"]:
+            self.assertTrue((self.book_dir / name).exists(), name)
+        self.assertTrue((self.book_dir / "正文章节" / "v01" / "b01" / "ch01_修订稿.md").exists())
+        self.assertTrue((self.book_dir / "读者反馈" / "b01" / "round2" / "reader-m1.json").exists())
+        self.assertTrue((self.book_dir / "审稿反馈" / "b01" / "round1" / "reviewer.json").exists())
         chapters = self.con.execute(
             "SELECT COUNT(*) c FROM chapters WHERE book_id=?", (self.book_id,)).fetchone()["c"]
         self.assertEqual(chapters, 4)

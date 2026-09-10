@@ -1,14 +1,14 @@
 # 笔阵 · 多 Agent 小说工场
 
-M0 mock MVP:先不接真 Agent,用假 runner 打通「写作 → 读者/审稿 → 护栏判定 → 人工审批 → 修订 → 自动归档」的最小闭环。
+M0 mock MVP:先不接真 Agent,用假 runner 打通「创作 → 阅读/审稿 → 自动返修循环 → 人工确认 → 归档」的最小闭环。
 
 ## 已实现
 
 - SQLite 状态库:`books / workflows / tasks / task_events / feedbacks / reviews / approvals / canon_versions / chapters`
-- 批工作流状态机:`idle → drafting → feedback → waiting_approval / revision → done`
+- 批工作流状态机:`idle → drafting → feedback → revision → waiting_approval → done`;MVP 审批只确认,不驳回
 - 可配置参数:每批章节数、男/女读者数、审稿人风格、循环上限、预算、单价、自动通过分
 - MockRunner:从 `fixtures/` 拷贝产物,模拟任务耗时、token 成本与产物路径
-- 三护栏:审稿红牌、循环轮数、预算熔断
+- 护栏:红牌触发返修;循环轮数、预算熔断、自动达标后等待人工确认
 - 反馈合并:读者评分按男频/女频聚合,矛盾意见原样并列
 - 作品工作区 git 版本化:通过/人工通过后自动 commit
 - 静态 UI Demo:`demo/index.html`
@@ -22,7 +22,7 @@ python scripts\demo_m0.py
 ```
 
  Demo 会建立《雾锁长河》示例工作区,执行一批 mock 流水线:
-第一轮触发红牌并停下,模拟人工驳回后进入第二轮,读者均分达标自动通过。
+第一轮红牌自动返修,第二轮到达人工设定的轮次上限后等待人工确认;确认后归档。
 
 ## 默认配置
 
@@ -47,7 +47,7 @@ python -m orchestrator.server
 - 工作进程页展示任务与事件时间线
 - 审批页读取工作区生成的稿件 / 反馈包 / 摘要
 - “重置演示”会重建一份停在人工审批门的 mock 流程
-- 审批按钮会驱动 MockRunner 继续执行状态机
+- 审批页只提供“确认本批,继续下一批”;确认后驱动 MockRunner 归档
 
 API:
 

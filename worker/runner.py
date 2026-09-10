@@ -22,8 +22,8 @@ class MockRunner(BaseRunner):
         kind = task["spec"].split(":", 1)[1]
         role = task["role"]
         v, b, rnd = ctx["volume"], ctx["batch"], ctx["round"]
-        vdir = ctx["book_dir"] / "manuscripts" / f"v{v:02d}" / f"b{b:02d}"
-        rdir = ctx["book_dir"] / "reviews" / f"b{b:02d}"
+        vdir = ctx["book_dir"] / "正文章节" / f"v{v:02d}" / f"b{b:02d}"
+        rdir = ctx["book_dir"] / "读者反馈" / f"b{b:02d}"
         tokens = {"author": 92000, "reader-m": 45000, "reader-f": 45000,
                   "reviewer": 60000, "archivist": 10000}.get(role, 30000)
 
@@ -61,6 +61,7 @@ class MockRunner(BaseRunner):
                     "tokens": tokens, "outputs": [dst]}
 
         if kind == "reviewer":
+            rdir = ctx["book_dir"] / "审稿反馈" / f"b{b:02d}"
             rdir.mkdir(parents=True, exist_ok=True)
             src = FIXTURES / "b01" / f"round{rnd}" / "reviewer.json"
             dst = rdir / f"round{rnd}" / "reviewer.json"
@@ -70,9 +71,7 @@ class MockRunner(BaseRunner):
                     "tokens": tokens, "outputs": [dst]}
 
         if kind == "summary":
-            sdir = ctx["book_dir"] / "canon" / "summaries"
-            sdir.mkdir(parents=True, exist_ok=True)
-            dst = sdir / f"b{b:02d}.md"
+            dst = ctx["book_dir"] / "_记忆文档.md"
             shutil.copyfile(FIXTURES / "b01" / "summary_b01.md", dst)
             return {"exit_code": 0, "session_id": f"mock-s-{task['id']}",
                     "tokens": tokens, "outputs": [dst]}

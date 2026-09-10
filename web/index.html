@@ -129,11 +129,11 @@ function renderDashboard(){
       <div class="card"><div class="label">当前进度</div><div class="num">${w?`第 ${w.volume} 卷`:''}<small> ${w?`第 ${w.batch} 批`:''}</small></div><div class="sub">${w?w.state:''}</div></div>
       <div class="card"><div class="label">本批成本</div><div class="num">¥${fmt(w?.cost_yuan,2)}</div><div class="sub">预算 ¥${w?.config?.batch?.budget_yuan??'—'}</div></div>
       <div class="card"><div class="label">循环轮次</div><div class="num">${w?.loop_round??0}<small> / ${w?.config?.batch?.loop_max??'—'}</small></div><div class="sub">人工可设定上限</div></div>
-      <div class="card"><div class="label">审稿红牌</div><div class="num ${redCards().length?'':'done'}">${redCards().length}</div><div class="sub">${redCards().length?'需人工确认':'无红牌'}</div></div>
+      <div class="card"><div class="label">审稿红牌</div><div class="num ${redCards().length?'':'done'}">${redCards().length}</div><div class="sub">${redCards().length?'进入返修循环':'无红牌'}</div></div>
       <div class="card"><div class="label">男读者均分</div><div class="num">${fmt(male,1)}</div><div class="sub">最近一轮反馈</div></div>
       <div class="card"><div class="label">女读者均分</div><div class="num">${fmt(female,1)}</div><div class="sub">最近一轮反馈</div></div>
       <div class="card"><div class="label">章节数</div><div class="num">${DATA.chapters.length}</div><div class="sub">数据库已登记</div></div>
-      <div class="card"><div class="label">审批状态</div><div class="num">${a?.decision==='pending'?'待审':a?.decision==='approved'?'已通过':a?.decision==='rejected'?'已驳回':'—'}</div><div class="sub">${a?.payload?.reason??''}</div></div>
+      <div class="card"><div class="label">审批状态</div><div class="num">${a?.decision==='pending'?'待审':a?.decision==='approved'?'已确认':'—'}</div><div class="sub">${a?.payload?.reason??''}</div></div>
     </div>
     <div class="card pane"><h2>项目池</h2>
       <table><tr><th>书名</th><th>工作流</th><th>状态</th><th>更新时间</th><th></th></tr>
@@ -144,7 +144,7 @@ function renderDashboard(){
 function renderFlow(){
   const w=DATA.workflow,b=DATA.book;
   const stage=w?.state==='done'?3:w?.state==='waiting_approval'?2:w?.state==='revision'?1:0;
-  const stages=['写作/修订','阅读与审稿','循环判定','人工/完成'];
+  const stages=['创作','阅读与审稿','返修循环','人工确认'];
   $('#flow').innerHTML=`
     <div class="kicker">workflow #${w?.id??''}</div>
     <h1>${esc(b?.title??'')}</h1>
@@ -188,10 +188,9 @@ function renderReview(){
       </div>
     </div>
     <div class="card pane" style="margin-top:1.2rem"><h2>人工决策</h2>
-      <textarea id="note" placeholder="人工批注：需要保留/修改的方向">${esc(a?.note??'')}</textarea>
+      <textarea id="note" placeholder="确认备注：可记录通过原因或下一批方向">${esc(a?.note??'')}</textarea>
       <div class="decision"><span id="msg" class="muted"></span>
-        <button class="danger" onclick="decide('rejected')">驳回返修</button>
-        <button class="primary" onclick="decide('approved')">通过并继续</button>
+        <button class="primary" onclick="decide('approved')">确认本批，继续下一批</button>
       </div></div>`;
 }
 

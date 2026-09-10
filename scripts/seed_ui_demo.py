@@ -14,7 +14,7 @@ def seed(db_path):
                                     novels_root=r"E:\novels", db_path=db_path)
     book = dict(con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone())
     wf_id = state.create_workflow(con, book_id, "batch", 1, 1,
-                                  {"chapters": [1, 2, 3, 4]})
+                                  {"chapters": [1, 2, 3, 4], "batch": {"loop_max": 2}})
     engine = BatchEngine(con, book, state.get_workflow(con, wf_id), MockRunner())
     status = engine.run_until_halt()
     con.close()
