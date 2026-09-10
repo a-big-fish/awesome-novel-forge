@@ -14,6 +14,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROMPT_FILE = pathlib.Path(__file__).resolve().parents[2] / "docs" / "agents" / "market_researcher.md"
 REPORT_DIR = pathlib.Path(__file__).resolve().parents[2] / "风向报告"
 SOURCES = [
+    "https://www.fanqiehub.com/",
     "https://www.fanqiehub.com/wordcloud",
     "https://wen1701.github.io/FanqieRankTracker/trend.html",
 ]
@@ -29,11 +30,12 @@ def validate_report(path):
     checks = [
         "title:" in lowered,
         "核心结论" in text,
+        "上升最快作品解析" in text,
         "选题建议" in text,
         len(text) >= 500,
     ]
     if not all(checks):
-        raise ValueError("报告结构校验失败：需要 YAML 标题、核心结论、选题建议且不少于 500 字符")
+        raise ValueError("报告结构校验失败：需要 YAML 标题、核心结论、上升最快作品解析、选题建议且不少于 500 字符")
 
 def build_task_prompt(prompt_path, date_text, report_path):
     system_prompt = pathlib.Path(prompt_path).read_text(encoding="utf-8")
@@ -44,7 +46,7 @@ def build_task_prompt(prompt_path, date_text, report_path):
         *[f"- {url}" for url in SOURCES],
         "请将最终报告写入下面这个绝对路径，不要输出报告全文到终端：",
         str(report_path),
-        "报告应包含 YAML front matter（至少 title、date、sources）、核心结论、热门题材、读者情绪、选题建议、风险提示。",
+        "报告应包含 YAML front matter（至少 title、date、sources）、核心结论、热门题材、上升最快作品解析、读者情绪、选题建议、风险提示。",
     ])
 
 class MarketRunner(BaseMarketRunner):
@@ -122,6 +124,7 @@ class MockMarketRunner(BaseMarketRunner):
 title: 番茄小说热点风向示例报告
 date: 2026-08
 sources:
+  - https://www.fanqiehub.com/
   - https://www.fanqiehub.com/wordcloud
 ---
 
@@ -134,6 +137,9 @@ sources:
 - 都市轻奇
 - 职场逆袭
 - 年代生活
+
+## 上升最快作品解析
+《示例黑马书名》：书名采用“身份反差 + 核心能力 + 即时冲突”结构；题材偏都市轻奇，主角是被低估的普通从业者，核心钩子是第一章公开打脸与能力曝光。可迁移点是让书名直接承诺爽点，并在前三章完成一次完整验证。
 
 ## 读者情绪
 读者期待可验证的成长目标，讨厌无意义冲突与拖更感。近期的评论区情绪显示，读者对“身份反差、专业能力、日常烟火气”更敏感；如果前三章没有给出可期待的利益冲突或关系压力，弃书风险会明显上升。

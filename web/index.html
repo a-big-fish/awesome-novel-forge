@@ -260,11 +260,11 @@ function marketStatus(job){
 function renderMarket(){
   const report=MARKET.find(r=>r.id===selectedMarket)||MARKET[0];
   const job=MARKET_JOBS[0];
-  const busy=job&&(job.status==='queued'||job.status==='running');
+  const busy=MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running');
   $('#market').innerHTML=`
     <div class="kicker">market research</div>
     <div style="display:flex;justify-content:space-between;align-items:end;gap:1rem">
-      <div><h1>市场风向</h1><div class="muted" style="font-size:.84rem">由市场调研 Agent 汇总番茄热点词云与榜单趋势。</div></div>
+      <div><h1>市场风向</h1><div class="muted" style="font-size:.84rem">由市场调研 Agent 汇总番茄首页黑马、热点词云与榜单趋势。</div></div>
       <div style="display:flex;align-items:center;gap:.7rem">
         <span class="muted" style="font-size:.78rem">${job?marketStatus(job):'暂无任务'}</span>
         <button class="primary" ${busy?'disabled':''} onclick="generateMarket()">生成最新报告</button>
