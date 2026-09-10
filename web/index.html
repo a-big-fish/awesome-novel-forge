@@ -168,7 +168,7 @@ function renderFlow(){
 function renderReview(){
   const a=DATA.approval,b=DATA.book,w=DATA.workflow;
   const files=DATA.files;
-  if(!selectedFile&&files.length) selectedFile=files.find(f=>f.path.includes('修订稿'))?.path||files[0].path;
+  if(!selectedFile&&files.length) selectedFile=files.find(f=>f.path.includes('正文章节'))?.path||files[0].path;
   const file=files.find(f=>f.path===selectedFile);
   const feedbacks=DATA.feedbacks;
   $('#review').innerHTML=`

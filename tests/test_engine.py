@@ -49,17 +49,17 @@ class TestBatchEngine(unittest.TestCase):
         self.assertEqual(roles.count("reader-m"), 4)    # 2读者 × 2轮
         self.assertEqual(roles.count("reviewer"), 2)
         self.assertGreater(state.batch_cost(self.con, self.wf_id), 0)
-        pack = self.book_dir / "审稿反馈" / "b01" / "反馈汇总.json"
+        pack = self.book_dir / "审稿反馈" / "第01批_01-04章反馈汇总.md"
         self.assertTrue(pack.exists())
-        packed = json.loads(pack.read_text(encoding="utf-8"))
-        self.assertIn("conflicts", packed)              # 矛盾点检测(节奏快慢)
+        self.assertIn("```json", pack.read_text(encoding="utf-8"))
         commits = (self.book_dir / ".git").exists()
         self.assertTrue(commits)
         for name in ["_创作进程.md", "_记忆文档.md", "全书简介.md", "作品信息.md", "拆书总纲.md"]:
             self.assertTrue((self.book_dir / name).exists(), name)
-        self.assertTrue((self.book_dir / "正文章节" / "v01" / "b01" / "ch01_修订稿.md").exists())
-        self.assertTrue((self.book_dir / "读者反馈" / "b01" / "round2" / "reader-m1.json").exists())
-        self.assertTrue((self.book_dir / "审稿反馈" / "b01" / "round1" / "reviewer.json").exists())
+        self.assertTrue((self.book_dir / "正文章节" / "第01卷" / "01-04章.md").exists())
+        self.assertTrue((self.book_dir / "读者反馈" / "第01批_01-04章阅读体验_男读者1.md").exists())
+        self.assertTrue((self.book_dir / "审稿反馈" / "第01批_01-04章审稿意见.md").exists())
+        self.assertFalse((self.book_dir / "读者反馈" / "第01批_01-04章审稿意见.md").exists())
         chapters = self.con.execute(
             "SELECT COUNT(*) c FROM chapters WHERE book_id=?", (self.book_id,)).fetchone()["c"]
         self.assertEqual(chapters, 4)

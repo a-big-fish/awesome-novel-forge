@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""反馈包合并:读者×N + 审稿 → feedback-pack/bXX_反馈汇总.{json,md}
+"""反馈包合并:读者×N + 审稿 → 审稿反馈/第XX批_NN-MM章反馈汇总.md
 不做仲裁:矛盾意见原样并列,标注 [矛盾点] 供作者酌情。"""
 import json, pathlib
 
-def merge(feedbacks, review, batch_dir):
+def merge(feedbacks, review, feedback_dir, batch_label):
     """feedbacks: [{role, score, abandon_risk, payload}]; review: {verdict, red_cards, notes}"""
-    bdir = pathlib.Path(batch_dir); bdir.mkdir(parents=True, exist_ok=True)
+    bdir = pathlib.Path(feedback_dir); bdir.mkdir(parents=True, exist_ok=True)
     males = [f for f in feedbacks if f["role"] == "reader-m"]
     females = [f for f in feedbacks if f["role"] == "reader-f"]
     avg_m = round(sum(f["score"] for f in males) / len(males), 2) if males else None
@@ -25,10 +25,9 @@ def merge(feedbacks, review, batch_dir):
 
     packed = {"avg": avg, "avg_male": avg_m, "avg_female": avg_f,
               "review": review, "conflicts": conflicts, "feedbacks": feedbacks}
-    (bdir / f"反馈汇总.json").write_text(
-        json.dumps(packed, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    lines = [f"# 第 {bdir.name} 批反馈汇总", ""]
+    # 结构化数据保留在 Markdown 的 json 代码块里,便于 Agent 与 UI 解析。
+    lines = [f"# {batch_label}反馈汇总", "", "```json",
+             json.dumps(packed, ensure_ascii=False, indent=2), "```", ""]
     lines.append(f"均分:全部 {avg} | 男频 {avg_m} | 女频 {avg_f}")
     if conflicts:
         lines.append("")
@@ -44,5 +43,5 @@ def merge(feedbacks, review, batch_dir):
         lines.append(f"### {f['role']}(均分 {f['score']},弃读风险 {f['abandon_risk']})")
         for c in f["payload"].get("comments", []):
             lines.append(f"- 第{c.get('chapter','?')}章 「{c.get('quote','')}」 {c.get('note','')}")
-    (bdir / f"反馈汇总.md").write_text("\n".join(lines), encoding="utf-8")
+    (bdir / f"{batch_label}反馈汇总.md").write_text("\n".join(lines), encoding="utf-8")
     return packed
