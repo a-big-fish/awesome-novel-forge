@@ -63,5 +63,13 @@ class MarketTests(unittest.TestCase):
                     os.environ["MARKET_RUNNER"] = old_env
 
 
+    def test_market_prompt_template_is_bundled_and_complete(self):
+        from worker.market_runner import PROMPT_FILE, SOURCES, build_task_prompt
+        self.assertTrue(PROMPT_FILE.exists())
+        prompt = build_task_prompt(PROMPT_FILE, "2026-09", pathlib.Path("report.md"))
+        for source in SOURCES:
+            self.assertIn(source, prompt)
+        self.assertIn("上升最快作品解析", prompt)
+
 if __name__ == "__main__":
     unittest.main()

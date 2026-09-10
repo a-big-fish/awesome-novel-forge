@@ -11,7 +11,7 @@ import subprocess
 from datetime import datetime
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-PROMPT_FILE = pathlib.Path(__file__).resolve().parents[2] / "docs" / "agents" / "market_researcher.md"
+PROMPT_FILE = ROOT / "prompt" / "_template" / "market_researcher.md"
 REPORT_DIR = pathlib.Path(__file__).resolve().parents[2] / "风向报告"
 SOURCES = [
     "https://www.fanqiehub.com/",

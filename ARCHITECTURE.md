@@ -178,7 +178,7 @@ defaults:
   readers: { male: 2, female: 2 }
   reviewer: { persona: strict }
   thresholds: { auto_pass_score: 8.5 }
-  prompts_dir: E:\novels\docs\agents      # 人格提示词位置(项目约定)
+  prompts_dir: prompt\_template          # 市场提示词等模板位置(随仓库管理)
   runner: { timeout_min: 30, retry: 3 }
 ```
 
@@ -294,4 +294,3 @@ canon_versions(id, book_id, path, git_commit, note)
 | 成本失控 | 预算字段贯穿 book.yaml/tasks/仪表盘,超预算熔断 |
 | 拆书版权 | 融合档案只提炼结构要素,原文不进 canon、不进正文语料 |
 | codex exec 挂死 | runner 硬超时 + 指数退避重试 ≤3 次,失败转人工 |
-

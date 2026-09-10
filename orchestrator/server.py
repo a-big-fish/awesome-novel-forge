@@ -22,7 +22,7 @@ WEB = ROOT / "web"
 DB = ROOT / "db" / "ui-demo.db"
 NOVELS_ROOT = pathlib.Path(os.environ.get("NOVELS_ROOT", ROOT.parent))
 MARKET_REPORT_DIR = pathlib.Path(os.environ.get("MARKET_REPORT_DIR", NOVELS_ROOT / "风向报告"))
-MARKET_PROMPT_FILE = pathlib.Path(os.environ.get("MARKET_PROMPT_FILE", NOVELS_ROOT / "docs" / "agents" / "market_researcher.md"))
+MARKET_PROMPT_FILE = pathlib.Path(os.environ.get("MARKET_PROMPT_FILE", ROOT / "prompt" / "_template" / "market_researcher.md"))
 market_lock = threading.Lock()
 
 
