@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """重建一份停在人工审批门的 UI 演示数据。"""
-import pathlib, sys
+import pathlib, shutil, sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from orchestrator import state
 from worker.runner import MockRunner
@@ -8,10 +8,19 @@ from worker.engine import BatchEngine
 from scripts.new_book import create_book
 
 
+def _cleanup_legacy_demo_dirs(book_dir):
+    # 兼容旧 mock 产物:新结构不使用 v01/b01 这类英文嵌套目录。
+    for rel in ("正文章节/v01", "读者反馈/b01", "审稿反馈/b01"):
+        p = pathlib.Path(book_dir) / rel
+        if p.exists():
+            shutil.rmtree(p)
+
+
 def seed(db_path):
     con = state.connect(db_path); state.init_db(con)
     book_id, book_dir = create_book("雾锁长河", 300000,
                                     novels_root=r"E:\novels", db_path=db_path)
+    _cleanup_legacy_demo_dirs(book_dir)
     book = dict(con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone())
     wf_id = state.create_workflow(con, book_id, "batch", 1, 1,
                                   {"chapters": [1, 2, 3, 4], "batch": {"loop_max": 2}})
