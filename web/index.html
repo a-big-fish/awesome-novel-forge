@@ -217,7 +217,7 @@ function renderReview(){
 
 function selectFile(path){selectedFile=path;renderReview()}
 
-let MARKET=[], selectedMarket=null;
+let MARKET=[], MARKET_JOBS=[], selectedMarket=null;
 
 function inlineMarkdown(s){
   return esc(s).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>');
@@ -251,16 +251,30 @@ function markdownToHtml(md){
   return out.join('');
 }
 
+function marketStatus(job){
+  if(!job) return '';
+  const labels={queued:'排队中',running:'生成中',done:'完成',failed:'失败'};
+  return labels[job.status]||job.status;
+}
+
 function renderMarket(){
   const report=MARKET.find(r=>r.id===selectedMarket)||MARKET[0];
+  const job=MARKET_JOBS[0];
+  const busy=job&&(job.status==='queued'||job.status==='running');
   $('#market').innerHTML=`
     <div class="kicker">market research</div>
-    <h1>市场风向</h1>
+    <div style="display:flex;justify-content:space-between;align-items:end;gap:1rem">
+      <div><h1>市场风向</h1><div class="muted" style="font-size:.84rem">由市场调研 Agent 汇总番茄热点词云与榜单趋势。</div></div>
+      <div style="display:flex;align-items:center;gap:.7rem">
+        <span class="muted" style="font-size:.78rem">${job?marketStatus(job):'暂无任务'}</span>
+        <button class="primary" ${busy?'disabled':''} onclick="generateMarket()">生成最新报告</button>
+      </div>
+    </div>
     <div class="market-grid">
       <div class="market-list">
         <h2 style="padding:0 1rem">报告</h2>
         ${MARKET.map(r=>`<button class="market-item ${r.id===report?.id?'on':''}" onclick="selectMarket('${esc(r.id)}')"><span>${esc(r.title)}</span><small>${esc(r.date)} · ${fmt(r.size/1024,1)} KB</small></button>`).join('')}
-        <p class="muted" style="padding:.8rem 1rem 0;font-size:.78rem">后续可在此挂接选书清单与 epub 书源库。</p>
+        <p class="muted" style="padding:.8rem 1rem 0;font-size:.78rem">报告写入 /novels/风向报告，生成后自动刷新。</p>
       </div>
       <div class="market-body">
         ${report?`<h2>${esc(report.title)}</h2><div class="muted" style="font-size:.78rem;margin-bottom:1rem">${esc(report.path)}</div><div>${markdownToHtml(report.content)}</div>`:'<div class="market-empty">暂无市场报告</div>'}
@@ -270,6 +284,12 @@ function renderMarket(){
 
 function selectMarket(id){selectedMarket=id;renderMarket()}
 
+async function generateMarket(){
+  const res=await fetch('/api/market/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  const data=await res.json();
+  if(!res.ok){alert(data.error||'生成任务创建失败');return}
+  selectedMarket=null; await loadMarket();
+}
 async function decide(decision){
   const note=$('#note')?.value||'';
   const res=await fetch(`/api/approvals/${DATA.approval.id}/decision`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({decision,note})});
@@ -284,12 +304,12 @@ function render(){
   renderDashboard();renderMarket();renderFlow();renderReview();
 }
 async function loadMarket(){
-  const res=await fetch('/api/market');const data=await res.json();MARKET=data.reports||[];renderMarket();
+  const res=await fetch('/api/market');const data=await res.json();MARKET=data.reports||[];MARKET_JOBS=data.jobs||[];renderMarket();
 }
 async function load(){
   const res=await fetch('/api/state');DATA=await res.json();render();
 }
-load();loadMarket();setInterval(load,3000);
+load();loadMarket();setInterval(load,3000);setInterval(loadMarket,2000);
 </script>
 </body>
 </html>

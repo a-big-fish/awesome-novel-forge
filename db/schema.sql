@@ -62,3 +62,13 @@ CREATE TABLE IF NOT EXISTS chapters(
   book_id INTEGER, volume INTEGER, number INTEGER,
   words INTEGER DEFAULT 0, status TEXT DEFAULT 'draft', file TEXT
 );
+-- 市场风向 Agent 的异步任务表
+CREATE TABLE IF NOT EXISTS market_jobs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  status TEXT DEFAULT 'queued',      -- queued|running|done|failed
+  report_path TEXT,
+  session_id TEXT, tokens INTEGER DEFAULT 0,
+  error TEXT,
+  created_at TEXT DEFAULT (datetime('now','localtime')),
+  finished_at TEXT
+);

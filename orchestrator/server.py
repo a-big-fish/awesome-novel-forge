@@ -2,17 +2,28 @@
 """M0 UI server:零第三方依赖,静态页面 + SQLite/JSON API。
 启动:python -m orchestrator.server
 """
-import json, pathlib, sqlite3, urllib.parse
+import datetime
+import json
+import os
+import pathlib
+import re
+import sqlite3
+import threading
+import urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 from orchestrator import state
 from worker.runner import MockRunner
 from worker.engine import BatchEngine
+from worker.market_runner import MarketRunner, MockMarketRunner
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
 DB = ROOT / "db" / "ui-demo.db"
-NOVELS_ROOT = pathlib.Path(__import__("os").environ.get("NOVELS_ROOT", ROOT.parent))
+NOVELS_ROOT = pathlib.Path(os.environ.get("NOVELS_ROOT", ROOT.parent))
+MARKET_REPORT_DIR = pathlib.Path(os.environ.get("MARKET_REPORT_DIR", NOVELS_ROOT / "风向报告"))
+MARKET_PROMPT_FILE = pathlib.Path(os.environ.get("MARKET_PROMPT_FILE", NOVELS_ROOT / "docs" / "agents" / "market_researcher.md"))
+market_lock = threading.Lock()
 
 
 def rows(con, sql, args=()):
@@ -85,19 +96,77 @@ def api_state():
 
 
 def market_reports():
-    """列出 novels 根目录下的市场风向报告(MVP 先直接读取 Markdown)。"""
+    """列出旧版根目录与新版风向报告目录中的报告，按日期倒序。"""
+    paths = list(NOVELS_ROOT.glob("番茄小说热点风向报告_*.md"))
+    MARKET_REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    paths.extend(MARKET_REPORT_DIR.glob("番茄小说热点风向报告_*.md"))
+    selected = {}
+    for p in paths:
+        match = re.search(r"(\d{4}-\d{2})", p.stem)
+        date = match.group(1) if match else "未知"
+        # 新版目录优先，旧版根目录同名/同日期文件只作为迁移前兼容。
+        if date not in selected or p.parent == MARKET_REPORT_DIR:
+            selected[date] = p
     reports = []
-    for p in sorted(NOVELS_ROOT.glob("番茄小说热点风向报告_*.md"), reverse=True):
-        date = p.stem.rsplit("_", 1)[-1]
+    for date, p in selected.items():
         reports.append({
-            "id": p.stem,
+            "id": str(p.resolve()),
             "title": f"番茄热点风向报告 · {date}",
             "date": date,
             "path": str(p),
             "size": p.stat().st_size if p.exists() else 0,
             "content": read_text(p),
         })
-    return reports
+    return sorted(reports, key=lambda item: (item["date"], item["path"]), reverse=True)
+
+
+def market_jobs():
+    con = state.connect(DB); state.init_db(con)
+    try:
+        return rows(con, "SELECT * FROM market_jobs ORDER BY id DESC LIMIT 20")
+    finally:
+        con.close()
+
+
+def _run_market_job(job_id, requested_date):
+    con = state.connect(DB); state.init_db(con)
+    runner = MockMarketRunner() if os.environ.get("MARKET_RUNNER", "").lower() == "mock" else MarketRunner(
+        prompt_path=MARKET_PROMPT_FILE, report_dir=MARKET_REPORT_DIR)
+    job = {"id": job_id, "date": requested_date}
+    try:
+        con.execute("UPDATE market_jobs SET status='running' WHERE id=?", (job_id,)); con.commit()
+        result = runner.run(job)
+        report_path = result.get("report_path", "")
+        tokens = int(result.get("tokens", 0))
+        session_id = result.get("session_id", "")
+        con.execute("""UPDATE market_jobs
+                       SET status='done', report_path=?, session_id=?, tokens=?, finished_at=?
+                       WHERE id=?""",
+                    (report_path, session_id, tokens, state.now(), job_id)); con.commit()
+    except Exception as exc:
+        con.execute("UPDATE market_jobs SET status='failed', error=?, finished_at=? WHERE id=?",
+                    (str(exc), state.now(), job_id)); con.commit()
+    finally:
+        con.close()
+
+
+def create_market_job(requested_date=None):
+    date_text = requested_date or datetime.date.today().strftime("%Y-%m")
+    if not re.fullmatch(r"\d{4}-\d{2}", date_text):
+        raise ValueError("日期格式应为 YYYY-MM")
+    con = state.connect(DB); state.init_db(con)
+    try:
+        running = con.execute("SELECT COUNT(*) n FROM market_jobs WHERE status IN ('queued','running')").fetchone()["n"]
+        if running:
+            raise RuntimeError("已有市场风向任务在运行")
+        cur = con.execute("INSERT INTO market_jobs(status) VALUES('queued')")
+        job_id = cur.lastrowid
+        con.commit()
+    finally:
+        con.close()
+    thread = threading.Thread(target=_run_market_job, args=(job_id, date_text), daemon=True, name=f"market-job-{job_id}")
+    thread.start()
+    return job_id
 
 
 def reset_demo():
@@ -127,13 +196,22 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/state":
             return self.send_json(api_state())
         if path == "/api/market":
-            return self.send_json({"reports": market_reports()})
+            return self.send_json({"reports": market_reports(), "jobs": market_jobs()})
         if path == "/api/demo/reset":
             return self.send_json(reset_demo())
         return super().do_GET()
 
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
+        if path == "/api/market/generate":
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                payload = json.loads(self.rfile.read(length) or b"{}")
+                with market_lock:
+                    job_id = create_market_job(payload.get("date"))
+                return self.send_json({"ok": True, "job_id": job_id})
+            except Exception as exc:
+                return self.send_json({"error": str(exc)}, 400)
         if not path.startswith("/api/approvals/"):
             return self.send_json({"error": "not found"}, 404)
         parts = path.strip("/").split("/")
