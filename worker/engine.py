@@ -26,12 +26,9 @@ def _payload_from_md(path):
         raise ValueError(f"反馈文件缺少 JSON 块: {path}")
     return json.loads(m.group(1))
 
-def _chapter_counts(path, chapters):
-    text = pathlib.Path(path).read_text(encoding="utf-8") if path.exists() else ""
-    parts = re.split(r"(?m)^## 第(\d{2,})章\s*$", text)
-    # re.split 返回 [前言, 章号, 正文, 章号, 正文...]
-    sections = {int(parts[i]): parts[i + 1] for i in range(1, len(parts) - 1, 2)}
-    return {ch: _cjk(sections.get(ch, "")) for ch in chapters}
+def _chapter_count(path):
+    text = pathlib.Path(path).read_text(encoding="utf-8") if pathlib.Path(path).exists() else ""
+    return _cjk(text)
 
 class BatchEngine:
     def __init__(self, con, book, wf, runner):
@@ -40,6 +37,9 @@ class BatchEngine:
         self.cfg = json.loads(book["config_json"])
         self.v = wf["volume"]; self.b = wf["batch"]
         self.manuscript_dir = self.book_dir / "正文章节" / f"第{self.v:02d}卷"
+
+    def _chapter_file(self, number):
+        return self.manuscript_dir / f"第{number:02d}章.md"
 
     # ---- 任务执行包装:事件 + 成本落库 ----
     def _run_task(self, role, spec, kind_label):
@@ -141,11 +141,10 @@ class BatchEngine:
             state.add_event(self.con, wf["id"], None, "batch_start",
                             {"volume": self.v, "batch": self.b, "chapters": chapters})
             self._run_task("author", spec, f"写作第 {chapters[0]}–{chapters[-1]} 章草稿")
-            f = self.manuscript_dir / f"{_chapter_label(chapters)}.md"
-            counts = _chapter_counts(f, chapters)
             for ch in chapters:
+                f = self._chapter_file(ch)
                 state.upsert_chapter(self.con, self.book["id"], self.v, ch,
-                                     counts.get(ch, 0), "draft", f)
+                                     _chapter_count(f), "draft", f)
             state.set_state(self.con, wf["id"], "drafting")
             self.wf = state.get_workflow(self.con, wf["id"])
             self.step()  # drafting → feedback(批内连续执行)
@@ -165,12 +164,11 @@ class BatchEngine:
             feedback_pack = self.book_dir / "审稿反馈" / f"{_batch_label(self.v, self.b, chapters)}反馈汇总.md"
             self._run_task("author", "mock:revise",
                            f"按 {feedback_pack.name} 修订第 {chapters[0]}–{chapters[-1]} 章(轮 {wf['loop_round']})")
-            f = self.manuscript_dir / f"{_chapter_label(chapters)}.md"
-            counts = _chapter_counts(f, chapters)
             for ch in chapters:
+                f = self._chapter_file(ch)
                 if f.exists():
                     state.upsert_chapter(self.con, self.book["id"], self.v, ch,
-                                         counts.get(ch, 0), "revised", f)
+                                         _chapter_count(f), "revised", f)
             state.set_state(self.con, wf["id"], "drafting")  # 修订后重走反馈
             self.step()
         elif st == "waiting_approval":

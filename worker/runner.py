@@ -45,16 +45,18 @@ class MockRunner(BaseRunner):
         if kind in ("draft", "revise"):
             vdir.mkdir(parents=True, exist_ok=True)
             src_dir = "drafts" if kind == "draft" else "round2"
-            parts = []
+            outputs = []
             for ch in ctx["chapters"]:
                 src = FIXTURES / "b01" / src_dir / (f"ch{ch:02d}.md" if kind == "draft" else f"ch{ch:02d}_修订稿.md")
-                parts.append(f"## 第{ch:02d}章\n\n" + src.read_text(encoding="utf-8").strip())
-            dst = vdir / f"{label.replace(f'第{b:02d}批_', '')}.md"
-            dst.write_text("\n\n---\n\n".join(parts) + "\n", encoding="utf-8")
-            return {"exit_code": 0, "session_id": f"mock-s-{task['id']}-{random.randint(100,999) if kind == 'draft' else ''}",
-                    "tokens": tokens, "outputs": [dst]}
+                dst = vdir / f"第{ch:02d}章.md"
+                dst.write_text(f"## 第{ch:02d}章\n\n" + src.read_text(encoding="utf-8").strip() + "\n", encoding="utf-8")
+                outputs.append(dst)
+            return {"exit_code": 0, "session_id": f"mock-s-{task['id']}",
+                    "tokens": tokens, "outputs": outputs}
 
         if kind.startswith("reader"):
+            _, no = kind.rsplit("-", 1)
+            rdir = rdir / ("男读者" if no.startswith("m") else "女读者")
             rdir.mkdir(parents=True, exist_ok=True)
             src = FIXTURES / "b01" / f"round{rnd}" / f"{kind}.json"
             payload = json.loads(src.read_text(encoding="utf-8"))

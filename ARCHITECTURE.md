@@ -93,9 +93,9 @@ E:\novels\<书名>\
 ├── 角色档案/                      # 人物卡、关系、状态随剧情更新
 ├── 大纲/                          # 卷纲、章纲、伏笔台账(author 可改,git diff 可审)
 ├── 风格指南/                      # 文风样本、禁忌、平台适配风格
-├── 正文章节/                      # v01/b01/ch01_草稿.md · ch01_修订稿.md
-├── 读者反馈/                      # reader-m1/round1.json 等读者 JSON/MD
-├── 审稿反馈/                      # reviewer.json 与 merger 反馈汇总(作者修订输入)
+├── 正文章节/                      # 第01卷/第01章.md(每章单文件,git 管版本)
+├── 读者反馈/                      # 男读者/、女读者/,按批次存放阅读体验
+├── 审稿反馈/                      # 第XX批_NN-MM章审稿意见.md 与反馈汇总.md
 ├── _创作进程.md                  # 批次、修订轮次、人工确认状态
 ├── _记忆文档.md                  # 前情、人物状态、伏笔(作者跨批上下文)
 ├── 全书简介.md                    # 对外展示简介
@@ -253,7 +253,7 @@ canon_versions(id, book_id, path, git_commit, note)
 人工/上批 → 入队 batch
   worker: author task(codex exec, 批内 resume)──► 逐章落 manuscripts/
   worker: archivist 写 summaries → fanout reader-m×2 / reader-f×2 / reviewer(并行,全 read-only)
-  worker: merger 合并 审稿反馈/bXX/反馈汇总.md + guards 评估
+  worker: merger 合并 审稿反馈/第XX批_NN-MM章反馈汇总.md + guards 评估
   ├─ 达标 → archivist git commit → 下一批入队
   └─ 未达标/红牌/超预算 → approvals 表插单 → 仪表盘红点 → 人工审批
         approve → 下一批;reject → revision 任务(带批注)→ 回 feedback

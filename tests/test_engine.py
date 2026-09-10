@@ -56,9 +56,12 @@ class TestBatchEngine(unittest.TestCase):
         self.assertTrue(commits)
         for name in ["_创作进程.md", "_记忆文档.md", "全书简介.md", "作品信息.md", "拆书总纲.md"]:
             self.assertTrue((self.book_dir / name).exists(), name)
-        self.assertTrue((self.book_dir / "正文章节" / "第01卷" / "01-04章.md").exists())
-        self.assertTrue((self.book_dir / "读者反馈" / "第01批_01-04章阅读体验_男读者1.md").exists())
+        for ch in [1, 2, 3, 4]:
+            self.assertTrue((self.book_dir / "正文章节" / "第01卷" / f"第{ch:02d}章.md").exists())
+        self.assertTrue((self.book_dir / "读者反馈" / "男读者" / "第01批_01-04章阅读体验_男读者1.md").exists())
+        self.assertTrue((self.book_dir / "读者反馈" / "女读者" / "第01批_01-04章阅读体验_女读者1.md").exists())
         self.assertTrue((self.book_dir / "审稿反馈" / "第01批_01-04章审稿意见.md").exists())
+        self.assertFalse((self.book_dir / "读者反馈" / "第01批_01-04章阅读体验_男读者1.md").exists())
         self.assertFalse((self.book_dir / "读者反馈" / "第01批_01-04章审稿意见.md").exists())
         chapters = self.con.execute(
             "SELECT COUNT(*) c FROM chapters WHERE book_id=?", (self.book_id,)).fetchone()["c"]

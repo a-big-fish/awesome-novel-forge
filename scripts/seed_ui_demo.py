@@ -9,11 +9,19 @@ from scripts.new_book import create_book
 
 
 def _cleanup_legacy_demo_dirs(book_dir):
-    # 兼容旧 mock 产物:新结构不使用 v01/b01 这类英文嵌套目录。
-    for rel in ("正文章节/v01", "读者反馈/b01", "审稿反馈/b01"):
+    # 兼容旧 mock 产物:新结构为章节单文件 + 男女读者子目录。
+    legacy_dirs = ("正文章节/v01", "读者反馈/b01", "审稿反馈/b01")
+    for rel in legacy_dirs:
         p = pathlib.Path(book_dir) / rel
         if p.exists():
             shutil.rmtree(p)
+    aggregate = pathlib.Path(book_dir) / "正文章节" / "第01卷" / "01-04章.md"
+    if aggregate.exists():
+        aggregate.unlink()
+    flat_reader_dir = pathlib.Path(book_dir) / "读者反馈"
+    if flat_reader_dir.exists():
+        for p in flat_reader_dir.glob("第*批_*阅读体验_*.md"):
+            p.unlink()
 
 
 def seed(db_path):
