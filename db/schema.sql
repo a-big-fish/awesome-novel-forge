@@ -69,6 +69,9 @@ CREATE TABLE IF NOT EXISTS market_jobs(
   report_path TEXT,
   session_id TEXT, tokens INTEGER DEFAULT 0,
   error TEXT,
+  activity TEXT DEFAULT '',
+  log_path TEXT,
   created_at TEXT DEFAULT (datetime('now','localtime')),
+  updated_at TEXT,
   finished_at TEXT
 );

@@ -120,34 +120,82 @@ def market_reports():
     return sorted(reports, key=lambda item: (item["date"], item["path"]), reverse=True)
 
 
+def ensure_market_job_columns(con):
+    """兼容 2026-09 之前的 market_jobs 表，补齐实时状态列。"""
+    columns = {r["name"] for r in con.execute("PRAGMA table_info(market_jobs)")}
+    if "activity" not in columns:
+        con.execute("ALTER TABLE market_jobs ADD COLUMN activity TEXT DEFAULT ''")
+    if "log_path" not in columns:
+        con.execute("ALTER TABLE market_jobs ADD COLUMN log_path TEXT")
+    if "updated_at" not in columns:
+        con.execute("ALTER TABLE market_jobs ADD COLUMN updated_at TEXT")
+    con.commit()
+
+
 def market_jobs():
     con = state.connect(DB); state.init_db(con)
     try:
+        ensure_market_job_columns(con)
         return rows(con, "SELECT * FROM market_jobs ORDER BY id DESC LIMIT 20")
     finally:
         con.close()
 
 
 def _run_market_job(job_id, requested_date):
-    con = state.connect(DB); state.init_db(con)
     runner = MockMarketRunner() if os.environ.get("MARKET_RUNNER", "").lower() == "mock" else MarketRunner(
         prompt_path=MARKET_PROMPT_FILE, report_dir=MARKET_REPORT_DIR)
-    job = {"id": job_id, "date": requested_date}
+    log_path = MARKET_REPORT_DIR / ".logs" / f"market-job-{job_id}.jsonl"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    job = {"id": job_id, "date": requested_date, "log_path": str(log_path)}
+
+    def on_event(activity):
+        con = state.connect(DB); state.init_db(con)
+        try:
+            ensure_market_job_columns(con)
+            con.execute("UPDATE market_jobs SET activity=?, log_path=?, updated_at=? WHERE id=?",
+                        (activity[:500], str(log_path), state.now(), job_id))
+            con.commit()
+        finally:
+            con.close()
+
     try:
-        con.execute("UPDATE market_jobs SET status='running' WHERE id=?", (job_id,)); con.commit()
-        result = runner.run(job)
+        con = state.connect(DB); state.init_db(con)
+        try:
+            ensure_market_job_columns(con)
+            con.execute("""UPDATE market_jobs
+                           SET status='running', activity=?, log_path=?, updated_at=?
+                           WHERE id=?""",
+                        ("启动 codex exec", str(log_path), state.now(), job_id)); con.commit()
+        finally:
+            con.close()
+
+        result = runner.run(job, on_event)
         report_path = result.get("report_path", "")
         tokens = int(result.get("tokens", 0))
         session_id = result.get("session_id", "")
-        con.execute("""UPDATE market_jobs
-                       SET status='done', report_path=?, session_id=?, tokens=?, finished_at=?
-                       WHERE id=?""",
-                    (report_path, session_id, tokens, state.now(), job_id)); con.commit()
+        final_log_path = result.get("log_path", str(log_path))
+        activity = "报告生成完成并已通过结构校验"
+        con = state.connect(DB); state.init_db(con)
+        try:
+            ensure_market_job_columns(con)
+            con.execute("""UPDATE market_jobs
+                           SET status='done', report_path=?, session_id=?, tokens=?,
+                               activity=?, log_path=?, updated_at=?, finished_at=?
+                           WHERE id=?""",
+                        (report_path, session_id, tokens, activity, final_log_path,
+                         state.now(), state.now(), job_id)); con.commit()
+        finally:
+            con.close()
     except Exception as exc:
-        con.execute("UPDATE market_jobs SET status='failed', error=?, finished_at=? WHERE id=?",
-                    (str(exc), state.now(), job_id)); con.commit()
-    finally:
-        con.close()
+        con = state.connect(DB); state.init_db(con)
+        try:
+            ensure_market_job_columns(con)
+            con.execute("""UPDATE market_jobs
+                           SET status='failed', error=?, activity=?, log_path=?, updated_at=?, finished_at=?
+                           WHERE id=?""",
+                        (str(exc), f"失败:{str(exc)[-300:]}", str(log_path), state.now(), state.now(), job_id)); con.commit()
+        finally:
+            con.close()
 
 
 def create_market_job(requested_date=None):
@@ -156,6 +204,7 @@ def create_market_job(requested_date=None):
         raise ValueError("日期格式应为 YYYY-MM")
     con = state.connect(DB); state.init_db(con)
     try:
+        ensure_market_job_columns(con)
         running = con.execute("SELECT COUNT(*) n FROM market_jobs WHERE status IN ('queued','running')").fetchone()["n"]
         if running:
             raise RuntimeError("已有市场风向任务在运行")

@@ -71,5 +71,24 @@ class MarketTests(unittest.TestCase):
             self.assertIn(source, prompt)
         self.assertIn("上升最快作品解析", prompt)
 
+    def test_codex_activity_parses_jsonl_events(self):
+        from worker.market_runner import codex_activity
+        self.assertEqual(codex_activity({"type": "thread.started", "thread_id": "abc"}), "会话已建立:abc")
+        self.assertEqual(codex_activity({"type": "item.started", "item": {"type": "web_search"}}), "正在执行:web_search")
+        self.assertEqual(codex_activity({"type": "turn.completed", "usage": {"total_tokens": 42}}), "回合完成,tokens:42")
+
+
+    def test_mock_runner_emits_activity_and_log_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = pathlib.Path(td)
+            events = []
+            result = MockMarketRunner(report_dir=out_dir).run(
+                {"date": "2026-08", "log_path": out_dir / "job.jsonl"},
+                on_event=events.append,
+            )
+            self.assertTrue(events)
+            self.assertTrue(pathlib.Path(result["log_path"]).exists())
+
+
 if __name__ == "__main__":
     unittest.main()

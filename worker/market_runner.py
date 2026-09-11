@@ -8,6 +8,8 @@ import json
 import pathlib
 import re
 import subprocess
+import threading
+import time
 from datetime import datetime
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -20,8 +22,45 @@ SOURCES = [
 ]
 
 class BaseMarketRunner:
-    def run(self, job):
+    def run(self, job, on_event=None):
         raise NotImplementedError
+
+def codex_activity(value):
+    """把 codex exec --json 的一条 JSONL 事件压成 UI 可读文本。"""
+    if not isinstance(value, dict):
+        return ""
+    event_type = value.get("type", "")
+    item = value.get("item") or {}
+    if event_type == "thread.started":
+        return f"会话已建立:{value.get('thread_id', '')}"
+    if event_type == "turn.started":
+        return "Codex 回合开始"
+    if event_type == "item.started":
+        kind = item.get("type", "item")
+        return f"正在执行:{kind}"
+    if event_type == "item.completed":
+        kind = item.get("type", "item")
+        if kind == "command_execution":
+            text = (item.get("command") or "").replace("\n", " ")
+            return f"命令:{text[:220]}"
+        if kind == "reasoning":
+            text = (item.get("text") or item.get("summary") or "").replace("\n", " ")
+            return f"推理:{text[:220]}"
+        if kind == "agent_message":
+            text = (item.get("text") or "").replace("\n", " ")
+            return f"输出:{text[:220]}"
+        return f"完成:{kind}"
+    if event_type == "turn.completed":
+        usage = value.get("usage") or {}
+        tokens = usage.get("total_tokens")
+        if tokens is None:
+            tokens = (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0)
+        return f"回合完成,tokens:{tokens}"
+    if event_type in ("error", "turn.failed", "stream.error"):
+        detail = value.get("message") or item.get("text") or "未知错误"
+        return f"Codex 错误:{detail}"
+    return ""
+
 
 def validate_report(path):
     """验证 Codex 产出的报告具备最小可用结构。"""
@@ -50,7 +89,7 @@ def build_task_prompt(prompt_path, date_text, report_path):
     ])
 
 class MarketRunner(BaseMarketRunner):
-    """真实执行器：让 Codex 读取热点网页并写出一篇报告。"""
+    """真实执行器：流式读取 Codex CLI 的 JSONL 状态事件。"""
 
     def __init__(self, codex_bin="codex", prompt_path=None, report_dir=None, timeout=1800):
         self.codex_bin = codex_bin
@@ -58,14 +97,20 @@ class MarketRunner(BaseMarketRunner):
         self.report_dir = pathlib.Path(report_dir or REPORT_DIR)
         self.timeout = timeout
 
-    def run(self, job):
+    def run(self, job, on_event=None):
         date_text = job.get("date") or datetime.now().strftime("%Y-%m")
         self.report_dir.mkdir(parents=True, exist_ok=True)
+        log_dir = self.report_dir / ".logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = pathlib.Path(job.get("log_path") or log_dir / f"market-job-{job.get('id', 'latest')}.jsonl")
         report_path = self.report_dir / f"番茄小说热点风向报告_{date_text}.md"
         last_message = self.report_dir / ".market-last-message.txt"
         prompt = build_task_prompt(self.prompt_path, date_text, report_path)
         if report_path.exists():
             report_path.unlink()
+
+        if on_event:
+            on_event("启动 codex exec")
         cmd = [
             self.codex_bin, "exec", "--json",
             "--sandbox", "workspace-write",
@@ -75,17 +120,62 @@ class MarketRunner(BaseMarketRunner):
             "--output-last-message", str(last_message),
             "-",
         ]
-        proc = subprocess.run(
-            cmd, input=prompt, text=True, encoding="utf-8",
-            capture_output=True, timeout=self.timeout,
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", cwd=str(self.report_dir),
         )
+        if on_event:
+            on_event(f"codex exec 进程已启动 (PID {proc.pid})")
+
+        stderr_lines = []
+
+        def read_stderr():
+            for line in proc.stderr or []:
+                stderr_lines.append(line)
+
+        stderr_thread = threading.Thread(target=read_stderr, daemon=True)
+        stderr_thread.start()
+
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        stdout_lines = []
+        started_at = time.monotonic()
+
+        def read_stdout():
+            with log_path.open("w", encoding="utf-8") as log_file:
+                for line in proc.stdout or []:
+                    stdout_lines.append(line)
+                    log_file.write(line)
+                    log_file.flush()
+                    if not on_event:
+                        continue
+                    try:
+                        activity = codex_activity(json.loads(line))
+                        if activity:
+                            on_event(activity)
+                    except Exception:
+                        continue
+
+        stdout_thread = threading.Thread(target=read_stdout, daemon=True)
+        stdout_thread.start()
+
+        while proc.poll() is None:
+            if time.monotonic() - started_at > self.timeout:
+                proc.kill()
+                proc.wait()
+                raise RuntimeError(f"codex exec 超时({self.timeout} 秒)，已终止进程")
+            time.sleep(0.2)
+        stdout_thread.join(timeout=2)
+        stderr_thread.join(timeout=2)
+
         if proc.returncode != 0:
-            detail = (proc.stderr or proc.stdout or "codex exec 失败").strip()[-2000:]
-            raise RuntimeError(f"codex exec 退出码 {proc.returncode}: {detail}")
+            detail = "".join(stderr_lines).strip() or "codex exec 失败"
+            raise RuntimeError(f"codex exec 退出码 {proc.returncode}: {detail[-2000:]}")
         if not report_path.exists():
             raise RuntimeError("Codex 未写出目标报告文件")
         validate_report(report_path)
+
         tokens = 0
+
         def walk_usage(value):
             nonlocal tokens
             if isinstance(value, dict):
@@ -97,7 +187,8 @@ class MarketRunner(BaseMarketRunner):
             elif isinstance(value, list):
                 for child in value:
                     walk_usage(child)
-        for line in (proc.stdout or "").splitlines():
+
+        for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
             try:
                 walk_usage(json.loads(line))
             except Exception:
@@ -108,6 +199,7 @@ class MarketRunner(BaseMarketRunner):
             "report_path": str(report_path),
             "session_id": f"market-{date_text}-{int(datetime.now().timestamp())}",
             "tokens": tokens,
+            "log_path": str(log_path),
         }
 
 class MockMarketRunner(BaseMarketRunner):
@@ -116,10 +208,12 @@ class MockMarketRunner(BaseMarketRunner):
     def __init__(self, report_dir=None):
         self.report_dir = pathlib.Path(report_dir or REPORT_DIR)
 
-    def run(self, job):
+    def run(self, job, on_event=None):
         date_text = job.get("date") or datetime.now().strftime("%Y-%m")
         self.report_dir.mkdir(parents=True, exist_ok=True)
         path = self.report_dir / f"番茄小说热点风向报告_{date_text}.md"
+        if on_event:
+            on_event("生成 mock 市场报告")
         path.write_text("""---
 title: 番茄小说热点风向示例报告
 date: 2026-08
@@ -150,4 +244,6 @@ sources:
 ## 风险提示
 同题材供给增多，需避免模板化开头。若只模仿词云而缺少人物动机，报告可能被算法误判为重复内容；选题前应检查同类爆款的差异化卖点，并在写作时持续验证读者留存信号。示例报告仅用于测试闭环，不应替代正式调研。
 """, encoding="utf-8")
-        return {"exit_code": 0, "report_path": str(path), "session_id": "mock-market", "tokens": 1000}
+        log_path = pathlib.Path(job.get("log_path") or path.with_suffix(".mock.jsonl"))
+        log_path.touch()
+        return {"exit_code": 0, "report_path": str(path), "session_id": "mock-market", "tokens": 1000, "log_path": str(log_path)}
