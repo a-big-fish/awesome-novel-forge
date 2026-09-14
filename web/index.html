@@ -230,7 +230,7 @@ function renderReview(){
 
 function selectFile(path){selectedFile=path;renderReview()}
 
-let MARKET=[], MARKET_JOBS=[], selectedMarket=null, MARKET_LOADING=false;
+let MARKET=[], MARKET_JOBS=[], selectedMarket=null, MARKET_LOADING=false, MARKET_RENDER_KEY='';
 
 function inlineMarkdown(s){
   return esc(s).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>');
@@ -288,10 +288,24 @@ function renderCodexStatus(){
     ${events.length?`<div class="codex-events">${events.map(e=>`<span>${esc(time(e.ts))} · ${esc(e.text)}</span>`).join('')}</div>`:''}`;
 }
 
-function renderMarket(){
+function marketRenderKey(){
+  return JSON.stringify({
+    reports:MARKET.map(r=>[r.id,r.title,r.size]),
+    selected:selectedMarket,
+    status:MARKET_JOBS[0]?.status,
+    busy:MARKET_LOADING
+  });
+}
+
+function renderMarket(force=false){
+  const key=marketRenderKey();
+  // 轮询只更新底部 Codex 状态；避免整体重绘清掉报告浏览位置。
+  if(!force && MARKET_RENDER_KEY===key){ renderCodexStatus(); return; }
   const report=MARKET.find(r=>r.id===selectedMarket)||MARKET[0];
   const job=MARKET_JOBS[0];
   const busy=MARKET_LOADING||MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running');
+  const listScroll=document.querySelector('.market-list')?.scrollTop||0;
+  const bodyScroll=document.querySelector('.market-body')?.scrollTop||0;
   $('#market').innerHTML=`
     <div class="kicker">market research</div>
     <div style="display:flex;justify-content:space-between;align-items:end;gap:1rem">
@@ -304,17 +318,23 @@ function renderMarket(){
     <div class="market-grid">
       <div class="market-list">
         <h2 style="padding:0 1rem">报告</h2>
-        ${MARKET.map(r=>`<button class="market-item ${r.id===report?.id?'on':''}" onclick="selectMarket('${esc(r.id)}')"><span>${esc(r.title)}</span><small>${esc(r.date)} · ${fmt(r.size/1024,1)} KB</small></button>`).join('')}
+        ${MARKET.map(r=>`<button class="market-item ${r.id===report?.id?'on':''}" data-id="${esc(r.id)}" onclick="selectMarket(this.dataset.id)"><span>${esc(r.title)}</span><small>${esc(r.date)} · ${fmt(r.size/1024,1)} KB</small></button>`).join('')}
         <p class="muted" style="padding:.8rem 1rem 0;font-size:.78rem">报告写入 /novels/风向报告，生成后自动刷新。</p>
       </div>
       <div class="market-body">
         ${report?`<h2>${esc(report.title)}</h2><div class="muted" style="font-size:.78rem;margin-bottom:1rem">${esc(report.path)}</div><div>${markdownToHtml(report.content)}</div>`:'<div class="market-empty">暂无市场报告</div>'}
       </div>
     </div>`;
+  // 只在真的重建后恢复滚动位置。
+  const list=document.querySelector('.market-list');
+  const body=document.querySelector('.market-body');
+  if(list) list.scrollTop=listScroll;
+  if(body) body.scrollTop=bodyScroll;
+  MARKET_RENDER_KEY=key;
   renderCodexStatus();
 }
 
-function selectMarket(id){selectedMarket=id;renderMarket()}
+function selectMarket(id){selectedMarket=id;renderMarket(true)}
 
 async function generateMarket(){
   if(MARKET_LOADING || MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running')) return;
