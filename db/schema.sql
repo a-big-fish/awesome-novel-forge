@@ -70,7 +70,8 @@ CREATE TABLE IF NOT EXISTS market_jobs(
   session_id TEXT, tokens INTEGER DEFAULT 0,
   error TEXT,
   activity TEXT DEFAULT '',
-  log_path TEXT,
+  log_path TEXT, pid INTEGER,
+  events_json TEXT DEFAULT '[]',
   created_at TEXT DEFAULT (datetime('now','localtime')),
   updated_at TEXT,
   finished_at TEXT

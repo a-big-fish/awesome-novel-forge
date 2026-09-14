@@ -35,14 +35,24 @@ def codex_activity(value):
         return f"会话已建立:{value.get('thread_id', '')}"
     if event_type == "turn.started":
         return "Codex 回合开始"
-    if event_type == "item.started":
+    if event_type in ("item.started", "item.updated"):
         kind = item.get("type", "item")
-        return f"正在执行:{kind}"
+        action = "正在执行" if event_type == "item.started" else "更新"
+        if kind == "command_execution" and item.get("command"):
+            return f"{action}命令:{(item.get('command') or '').replace(chr(10), ' ')[:220]}"
+        if kind == "web_search" and item.get("query"):
+            return f"{action}搜索:{item.get('query')}"
+        if kind == "reasoning":
+            text = (item.get("text") or item.get("summary") or "").replace("\n", " ")
+            return f"{action}推理:{text[:220]}"
+        return f"{action}:{kind}"
     if event_type == "item.completed":
         kind = item.get("type", "item")
         if kind == "command_execution":
             text = (item.get("command") or "").replace("\n", " ")
-            return f"命令:{text[:220]}"
+            return f"命令完成:{text[:220]}"
+        if kind == "web_search" and item.get("query"):
+            return f"搜索完成:{item.get('query')}"
         if kind == "reasoning":
             text = (item.get("text") or item.get("summary") or "").replace("\n", " ")
             return f"推理:{text[:220]}"
@@ -120,20 +130,41 @@ class MarketRunner(BaseMarketRunner):
             "--output-last-message", str(last_message),
             "-",
         ]
+        if on_event:
+            on_event("启动命令:" + " ".join(cmd)[:500])
+
         proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", cwd=str(self.report_dir),
         )
         if on_event:
-            on_event(f"codex exec 进程已启动 (PID {proc.pid})")
+            on_event(f"codex exec 进程已启动 (PID {proc.pid})，写入提示词")
+
+        def write_stdin():
+            try:
+                proc.stdin.write(prompt)
+                proc.stdin.flush()
+            except Exception as exc:
+                if on_event:
+                    on_event(f"写入提示词失败:{exc}", source="stderr")
+            finally:
+                if proc.stdin:
+                    proc.stdin.close()
+
+        threading.Thread(target=write_stdin, daemon=True).start()
 
         stderr_lines = []
 
-        def read_stderr():
-            for line in proc.stderr or []:
-                stderr_lines.append(line)
+        def notify_stderr(line):
+            text = line.strip()
+            if not text:
+                return
+            stderr_lines.append(line)
+            if on_event:
+                # stderr 可能包含鉴权、网络或配置警告；全部进入事件流，避免零输出黑匣。
+                on_event(f"CLI:{text[:240]}", source="stderr")
 
-        stderr_thread = threading.Thread(target=read_stderr, daemon=True)
+        stderr_thread = threading.Thread(target=lambda: [notify_stderr(line) for line in (proc.stderr or [])], daemon=True)
         stderr_thread.start()
 
         log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -162,7 +193,9 @@ class MarketRunner(BaseMarketRunner):
             if time.monotonic() - started_at > self.timeout:
                 proc.kill()
                 proc.wait()
-                raise RuntimeError(f"codex exec 超时({self.timeout} 秒)，已终止进程")
+                detail = "".join(stderr_lines).strip()
+                suffix = f"，最后 CLI 输出:{detail[-500:]}" if detail else "，stdout/stderr 均无输出"
+                raise RuntimeError(f"codex exec 超时({self.timeout} 秒)，已终止进程{suffix}")
             time.sleep(0.2)
         stdout_thread.join(timeout=2)
         stderr_thread.join(timeout=2)

@@ -9,6 +9,7 @@ import pathlib
 import re
 import sqlite3
 import threading
+import time
 import urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
@@ -129,6 +130,10 @@ def ensure_market_job_columns(con):
         con.execute("ALTER TABLE market_jobs ADD COLUMN log_path TEXT")
     if "updated_at" not in columns:
         con.execute("ALTER TABLE market_jobs ADD COLUMN updated_at TEXT")
+    if "pid" not in columns:
+        con.execute("ALTER TABLE market_jobs ADD COLUMN pid INTEGER")
+    if "events_json" not in columns:
+        con.execute("ALTER TABLE market_jobs ADD COLUMN events_json TEXT DEFAULT '[]'")
     con.commit()
 
 
@@ -136,7 +141,14 @@ def market_jobs():
     con = state.connect(DB); state.init_db(con)
     try:
         ensure_market_job_columns(con)
-        return rows(con, "SELECT * FROM market_jobs ORDER BY id DESC LIMIT 20")
+        jobs = rows(con, "SELECT * FROM market_jobs ORDER BY id DESC LIMIT 20")
+        for job in jobs:
+            try:
+                events = json.loads(job.pop("events_json") or "[]")
+            except Exception:
+                events = []
+            job["events"] = events[-8:][::-1]
+        return jobs
     finally:
         con.close()
 
@@ -148,12 +160,18 @@ def _run_market_job(job_id, requested_date):
     log_path.parent.mkdir(parents=True, exist_ok=True)
     job = {"id": job_id, "date": requested_date, "log_path": str(log_path)}
 
-    def on_event(activity):
+    job_events = []
+
+    def on_event(activity, source="orchestrator", raw=None):
+        event = {"ts": state.now(), "source": source, "text": str(activity)[:500]}
+        if raw:
+            event["raw"] = str(raw)[:1000]
+        job_events.append(event)
         con = state.connect(DB); state.init_db(con)
         try:
             ensure_market_job_columns(con)
-            con.execute("UPDATE market_jobs SET activity=?, log_path=?, updated_at=? WHERE id=?",
-                        (activity[:500], str(log_path), state.now(), job_id))
+            con.execute("UPDATE market_jobs SET activity=?, log_path=?, events_json=?, updated_at=? WHERE id=?",
+                        (event["text"], str(log_path), json.dumps(job_events[-50:], ensure_ascii=False), state.now(), job_id))
             con.commit()
         finally:
             con.close()
@@ -163,13 +181,32 @@ def _run_market_job(job_id, requested_date):
         try:
             ensure_market_job_columns(con)
             con.execute("""UPDATE market_jobs
-                           SET status='running', activity=?, log_path=?, updated_at=?
+                           SET status='running', activity=?, log_path=?, events_json=?, updated_at=?
                            WHERE id=?""",
-                        ("启动 codex exec", str(log_path), state.now(), job_id)); con.commit()
+                        ("启动 codex exec", str(log_path), json.dumps(job_events[-50:], ensure_ascii=False), state.now(), job_id)); con.commit()
         finally:
             con.close()
 
-        result = runner.run(job, on_event)
+        started_at = time.monotonic()
+        last_event_at = [time.monotonic()]
+        stop_heartbeat = threading.Event()
+
+        def event_touch(*args, **kwargs):
+            last_event_at[0] = time.monotonic()
+            return on_event(*args, **kwargs)
+
+        def emit_heartbeat():
+            # Codex 网页搜索/推理可能长期没有 JSONL 事件，心跳用于确认进程仍活着。
+            while not stop_heartbeat.wait(10):
+                if last_event_at[0] < time.monotonic() - 5:
+                    event_touch(f"运行中 {int(time.monotonic() - started_at)} 秒；等待 Codex 新事件")
+
+        heartbeat = threading.Thread(target=emit_heartbeat, daemon=True, name=f"market-heartbeat-{job_id}")
+        heartbeat.start()
+        try:
+            result = runner.run(job, event_touch)
+        finally:
+            stop_heartbeat.set()
         report_path = result.get("report_path", "")
         tokens = int(result.get("tokens", 0))
         session_id = result.get("session_id", "")
@@ -180,10 +217,10 @@ def _run_market_job(job_id, requested_date):
             ensure_market_job_columns(con)
             con.execute("""UPDATE market_jobs
                            SET status='done', report_path=?, session_id=?, tokens=?,
-                               activity=?, log_path=?, updated_at=?, finished_at=?
+                               activity=?, log_path=?, events_json=?, updated_at=?, finished_at=?
                            WHERE id=?""",
                         (report_path, session_id, tokens, activity, final_log_path,
-                         state.now(), state.now(), job_id)); con.commit()
+                         json.dumps(job_events[-50:], ensure_ascii=False), state.now(), state.now(), job_id)); con.commit()
         finally:
             con.close()
     except Exception as exc:
@@ -191,9 +228,10 @@ def _run_market_job(job_id, requested_date):
         try:
             ensure_market_job_columns(con)
             con.execute("""UPDATE market_jobs
-                           SET status='failed', error=?, activity=?, log_path=?, updated_at=?, finished_at=?
+                           SET status='failed', error=?, activity=?, log_path=?, events_json=?, updated_at=?, finished_at=?
                            WHERE id=?""",
-                        (str(exc), f"失败:{str(exc)[-300:]}", str(log_path), state.now(), state.now(), job_id)); con.commit()
+                        (str(exc), f"失败:{str(exc)[-300:]}", str(log_path),
+                         json.dumps(job_events[-50:], ensure_ascii=False), state.now(), state.now(), job_id)); con.commit()
         finally:
             con.close()
 
