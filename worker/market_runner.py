@@ -86,13 +86,16 @@ def validate_report(path):
     if not all(checks):
         raise ValueError("报告结构校验失败：需要 YAML 标题、核心结论、上升最快作品解析、选题建议且不少于 500 字符")
 
-def build_task_prompt(prompt_path, date_text, report_path):
+def build_task_prompt(prompt_path, date_text, report_path, work_dir=None):
     system_prompt = pathlib.Path(prompt_path).read_text(encoding="utf-8")
+    work_dir = pathlib.Path(work_dir or (pathlib.Path(report_path).parent / "work" / date_text))
     return "\n\n".join([
         system_prompt,
         f"目标日期：{date_text}",
         "必须访问的热点源：",
         *[f"- {url}" for url in SOURCES],
+        "本次调研工作区（只允许把中间文件写入这里的 raw/、scripts/、digests/ 子目录）：",
+        str(work_dir),
         "请将最终报告写入下面这个绝对路径，不要输出报告全文到终端：",
         str(report_path),
         "报告应包含 YAML front matter（至少 title、date、sources）、核心结论、热门题材、上升最快作品解析、读者情绪、选题建议、风险提示。",
@@ -114,8 +117,11 @@ class MarketRunner(BaseMarketRunner):
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = pathlib.Path(job.get("log_path") or log_dir / f"market-job-{job.get('id', 'latest')}.jsonl")
         report_path = self.report_dir / f"番茄小说热点风向报告_{date_text}.md"
-        last_message = self.report_dir / ".market-last-message.txt"
-        prompt = build_task_prompt(self.prompt_path, date_text, report_path)
+        work_dir = self.report_dir / "work" / date_text
+        for name in ("raw", "scripts", "digests"):
+            (work_dir / name).mkdir(parents=True, exist_ok=True)
+        last_message = work_dir / ".market-last-message.txt"
+        prompt = build_task_prompt(self.prompt_path, date_text, report_path, work_dir)
         if report_path.exists():
             report_path.unlink()
 
@@ -126,7 +132,7 @@ class MarketRunner(BaseMarketRunner):
             "--sandbox", "workspace-write",
             "-c", "sandbox_workspace_write.network_access=true",
             "--skip-git-repo-check",
-            "-C", str(self.report_dir),
+            "-C", str(work_dir),
             "--output-last-message", str(last_message),
             "-",
         ]
@@ -135,7 +141,7 @@ class MarketRunner(BaseMarketRunner):
 
         proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8", cwd=str(self.report_dir),
+            text=True, encoding="utf-8", cwd=str(work_dir),
         )
         if on_event:
             on_event(f"codex exec 进程已启动 (PID {proc.pid})，写入提示词")

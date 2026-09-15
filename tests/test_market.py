@@ -70,6 +70,10 @@ class MarketTests(unittest.TestCase):
         for source in SOURCES:
             self.assertIn(source, prompt)
         self.assertIn("上升最快作品解析", prompt)
+        self.assertIn("raw/", prompt)
+        self.assertIn("scripts/", prompt)
+        self.assertIn("digests/", prompt)
+        self.assertIn("不得在报告根目录新建任何脚本", prompt)
 
     def test_codex_activity_parses_jsonl_events(self):
         from worker.market_runner import codex_activity
