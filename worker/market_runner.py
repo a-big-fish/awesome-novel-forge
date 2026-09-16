@@ -7,6 +7,7 @@ MarketRunner 调用 codex exec;MockMarketRunner 用于测试与离线演示。
 import json
 import pathlib
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -133,6 +134,8 @@ class MarketRunner(BaseMarketRunner):
             "-c", "sandbox_workspace_write.network_access=true",
             "--skip-git-repo-check",
             "-C", str(work_dir),
+            # 最终报告要写入 report_dir 根目录；这里显式授权，避免沙盒把报告降级到 work_dir。
+            "--add-dir", str(self.report_dir),
             "--output-last-message", str(last_message),
             "-",
         ]
@@ -209,6 +212,15 @@ class MarketRunner(BaseMarketRunner):
         if proc.returncode != 0:
             detail = "".join(stderr_lines).strip() or "codex exec 失败"
             raise RuntimeError(f"codex exec 退出码 {proc.returncode}: {detail[-2000:]}")
+        if not report_path.exists():
+            # 兼容旧版 Codex 沙盒：如果模型把最终报告相对写入 work_dir，则迁移回根目录。
+            candidates = sorted(work_dir.rglob(report_path.name), key=lambda p: p.stat().st_mtime, reverse=True)
+            if candidates:
+                candidate = candidates[0]
+                report_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(candidate), str(report_path))
+                if on_event:
+                    on_event(f"已恢复最终报告:{candidate} -> {report_path}")
         if not report_path.exists():
             raise RuntimeError("Codex 未写出目标报告文件")
         validate_report(report_path)
