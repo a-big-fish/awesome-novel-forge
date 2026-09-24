@@ -16,14 +16,19 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from orchestrator import state
 from worker.runner import MockRunner
 from worker.engine import BatchEngine
-from worker.market_runner import MarketRunner, MockMarketRunner
+from worker.market_runner import MarketRunner, MockMarketRunner, user_log_path_for, write_user_log
+from worker.original_market_runner import MockOriginalMarketRunner, OriginalMarketRunner, TASK_CONTENT as ORIGINAL_MARKET_TASK
+from market.model_config import fetch_available_models, public_model_config, reset_model_config, save_model_config
+from market.profiles import FANQIE_LONG, PROFILES, get_profile, profile_options
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
 DB = ROOT / "db" / "ui-demo.db"
 NOVELS_ROOT = pathlib.Path(os.environ.get("NOVELS_ROOT", ROOT.parent))
 MARKET_REPORT_DIR = pathlib.Path(os.environ.get("MARKET_REPORT_DIR", NOVELS_ROOT / "风向报告"))
+PLATFORM_REPORT_DIR = pathlib.Path(os.environ.get("PLATFORM_REPORT_DIR", NOVELS_ROOT / "平台雷达"))
 MARKET_PROMPT_FILE = pathlib.Path(os.environ.get("MARKET_PROMPT_FILE", ROOT / "prompt" / "_template" / "market_researcher.md"))
+PLATFORM_PROMPT_FILE = pathlib.Path(os.environ.get("PLATFORM_PROMPT_FILE", ROOT / "prompt" / "_template" / "platform_researcher.md"))
 market_lock = threading.Lock()
 
 
@@ -97,26 +102,63 @@ def api_state():
 
 
 def market_reports():
-    """列出旧版根目录与新版风向报告目录中的报告，按日期倒序。"""
-    paths = list(NOVELS_ROOT.glob("番茄小说热点风向报告_*.md"))
+    """“市场风向”只展示用户原有 Skill 生成的综合报告。"""
+    prefix = "番茄小说热点风向报告"
     MARKET_REPORT_DIR.mkdir(parents=True, exist_ok=True)
-    paths.extend(MARKET_REPORT_DIR.glob("番茄小说热点风向报告_*.md"))
+    candidates = list(NOVELS_ROOT.glob(f"{prefix}_*.md")) + list(MARKET_REPORT_DIR.glob(f"{prefix}_*.md"))
     selected = {}
-    for p in paths:
-        match = re.search(r"(\d{4}-\d{2})", p.stem)
+    for path in candidates:
+        match = re.search(r"(\d{4}-\d{2})", path.stem)
         date = match.group(1) if match else "未知"
-        # 新版目录优先，旧版根目录同名/同日期文件只作为迁移前兼容。
-        if date not in selected or p.parent == MARKET_REPORT_DIR:
-            selected[date] = p
+        if date not in selected or path.parent == MARKET_REPORT_DIR:
+            selected[date] = path
     reports = []
-    for date, p in selected.items():
+    for date, path in selected.items():
+        user_log_path = user_log_path_for(path)
         reports.append({
-            "id": str(p.resolve()),
-            "title": f"番茄热点风向报告 · {date}",
+            "id": str(path.resolve()),
+            "title": f"番茄小说热点风向报告 · {date}",
             "date": date,
-            "path": str(p),
-            "size": p.stat().st_size if p.exists() else 0,
-            "content": read_text(p),
+            "profile": "original-market",
+            "scope": "general",
+            "path": str(path),
+            "size": path.stat().st_size if path.exists() else 0,
+            "content": read_text(path),
+            "log_path": str(user_log_path),
+            "log_content": read_text(user_log_path) if user_log_path.exists() else "",
+        })
+    return sorted(reports, key=lambda item: (item["date"], item["path"]), reverse=True)
+
+
+def platform_reports():
+    """“平台雷达”展示借鉴长/短篇扫榜策略生成的按平台报告。"""
+    PLATFORM_REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    candidates = []
+    # 兼容此前误写入“风向报告”的平台报告；新生成报告统一写入“平台雷达”。
+    for base in (MARKET_REPORT_DIR, PLATFORM_REPORT_DIR):
+        for profile in PROFILES.values():
+            candidates.extend((path, profile) for path in base.glob(f"{profile.report_prefix}_*.md"))
+    selected = {}
+    for path, profile in candidates:
+        match = re.search(r"(\d{4}-\d{2})", path.stem)
+        date = match.group(1) if match else "未知"
+        key = (profile.key, date)
+        if key not in selected or path.parent == PLATFORM_REPORT_DIR:
+            selected[key] = (path, profile)
+    reports = []
+    for (profile_key, date), (path, profile) in selected.items():
+        user_log_path = user_log_path_for(path)
+        reports.append({
+            "id": str(path.resolve()),
+            "title": f"{profile.display_name}平台雷达 · {date}",
+            "date": date,
+            "profile": profile_key,
+            "scope": profile.scope,
+            "path": str(path),
+            "size": path.stat().st_size if path.exists() else 0,
+            "content": read_text(path),
+            "log_path": str(user_log_path),
+            "log_content": read_text(user_log_path) if user_log_path.exists() else "",
         })
     return sorted(reports, key=lambda item: (item["date"], item["path"]), reverse=True)
 
@@ -134,14 +176,31 @@ def ensure_market_job_columns(con):
         con.execute("ALTER TABLE market_jobs ADD COLUMN pid INTEGER")
     if "events_json" not in columns:
         con.execute("ALTER TABLE market_jobs ADD COLUMN events_json TEXT DEFAULT '[]'")
+    if "profile" not in columns:
+        con.execute("ALTER TABLE market_jobs ADD COLUMN profile TEXT DEFAULT 'fanqie-long'")
+    if "user_log_path" not in columns:
+        con.execute("ALTER TABLE market_jobs ADD COLUMN user_log_path TEXT")
+    if "full_log_dir" not in columns:
+        con.execute("ALTER TABLE market_jobs ADD COLUMN full_log_dir TEXT")
+    if "module" not in columns:
+        con.execute("ALTER TABLE market_jobs ADD COLUMN module TEXT DEFAULT 'market'")
+    # 2026-09-24 拆分模块前，平台扫榜任务也写在 market_jobs 且 module 被迁移默认成 market。
+    # 只有新版扫榜任务当时已有 full_log_dir，因此可安全地把这批历史记录归入平台雷达。
+    profile_keys = tuple(PROFILES.keys())
+    if profile_keys:
+        placeholders = ",".join("?" for _ in profile_keys)
+        con.execute(
+            f"UPDATE market_jobs SET module='platform' WHERE module='market' AND full_log_dir IS NOT NULL AND profile IN ({placeholders})",
+            profile_keys,
+        )
     con.commit()
 
 
-def market_jobs():
+def market_jobs(module="market"):
     con = state.connect(DB); state.init_db(con)
     try:
         ensure_market_job_columns(con)
-        jobs = rows(con, "SELECT * FROM market_jobs ORDER BY id DESC LIMIT 20")
+        jobs = rows(con, "SELECT * FROM market_jobs WHERE module=? ORDER BY id DESC LIMIT 20", (module,))
         for job in jobs:
             try:
                 events = json.loads(job.pop("events_json") or "[]")
@@ -153,13 +212,57 @@ def market_jobs():
         con.close()
 
 
-def _run_market_job(job_id, requested_date):
-    runner = MockMarketRunner() if os.environ.get("MARKET_RUNNER", "").lower() == "mock" else MarketRunner(
-        prompt_path=MARKET_PROMPT_FILE, report_dir=MARKET_REPORT_DIR)
-    log_path = MARKET_REPORT_DIR / ".logs" / f"market-job-{job_id}.jsonl"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    job = {"id": job_id, "date": requested_date, "log_path": str(log_path)}
+def _write_run_metadata(path, payload):
+    path = pathlib.Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(path)
 
+
+def _run_market_job(job_id, requested_date, module="market", profile_key=None):
+    is_platform = module == "platform"
+    profile = get_profile(profile_key or FANQIE_LONG.key) if is_platform else None
+    report_dir = PLATFORM_REPORT_DIR if is_platform else MARKET_REPORT_DIR
+    task_content = profile.task_content if profile else ORIGINAL_MARKET_TASK
+    profile_value = profile.key if profile else "original-market"
+    mock = os.environ.get("MARKET_RUNNER", "").lower() == "mock"
+    if is_platform:
+        runner = MockMarketRunner(report_dir=report_dir) if mock else MarketRunner(
+            prompt_path=PLATFORM_PROMPT_FILE, report_dir=report_dir
+        )
+    else:
+        runner = MockOriginalMarketRunner(report_dir=report_dir) if mock else OriginalMarketRunner(
+            prompt_path=MARKET_PROMPT_FILE, report_dir=report_dir
+        )
+
+    started_at = datetime.datetime.now().astimezone()
+    operation_date = started_at.strftime("%Y-%m-%d")
+    run_dir = report_dir / ".logs" / operation_date / f"{module}-job-{job_id}"
+    log_path = run_dir / "codex.jsonl"
+    stderr_path = run_dir / "stderr.log"
+    metadata_path = run_dir / "run.json"
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    job = {
+        "id": job_id,
+        "date": requested_date,
+        "profile": profile_value,
+        "module": module,
+        "task_content": task_content,
+        "log_path": str(log_path),
+        "stderr_path": str(stderr_path),
+    }
+    run_metadata = {
+        "job_id": job_id,
+        "module": module,
+        "profile": profile_value,
+        "report_period": requested_date,
+        "task_content": task_content,
+        "started_at": started_at.isoformat(),
+        "status": "running",
+    }
+    _write_run_metadata(metadata_path, run_metadata)
     job_events = []
 
     def on_event(activity, source="orchestrator", raw=None):
@@ -167,27 +270,44 @@ def _run_market_job(job_id, requested_date):
         if raw:
             event["raw"] = str(raw)[:1000]
         job_events.append(event)
-        con = state.connect(DB); state.init_db(con)
+        con = state.connect(DB)
+        state.init_db(con)
         try:
             ensure_market_job_columns(con)
-            con.execute("UPDATE market_jobs SET activity=?, log_path=?, events_json=?, updated_at=? WHERE id=?",
-                        (event["text"], str(log_path), json.dumps(job_events[-50:], ensure_ascii=False), state.now(), job_id))
+            con.execute(
+                "UPDATE market_jobs SET activity=?, log_path=?, events_json=?, updated_at=? WHERE id=?",
+                (event["text"], str(log_path), json.dumps(job_events[-50:], ensure_ascii=False), state.now(), job_id),
+            )
             con.commit()
         finally:
             con.close()
 
     try:
-        con = state.connect(DB); state.init_db(con)
+        con = state.connect(DB)
+        state.init_db(con)
         try:
             ensure_market_job_columns(con)
-            con.execute("""UPDATE market_jobs
-                           SET status='running', activity=?, log_path=?, events_json=?, updated_at=?
-                           WHERE id=?""",
-                        ("启动 codex exec", str(log_path), json.dumps(job_events[-50:], ensure_ascii=False), state.now(), job_id)); con.commit()
+            initial_activity = "启动平台榜单事实采集" if is_platform else "启动原始市场风向调研"
+            con.execute(
+                """UPDATE market_jobs
+                   SET status='running', activity=?, log_path=?, full_log_dir=?, profile=?, module=?, events_json=?, updated_at=?
+                   WHERE id=?""",
+                (
+                    initial_activity,
+                    str(log_path),
+                    str(run_dir),
+                    profile_value,
+                    module,
+                    json.dumps(job_events[-50:], ensure_ascii=False),
+                    state.now(),
+                    job_id,
+                ),
+            )
+            con.commit()
         finally:
             con.close()
 
-        started_at = time.monotonic()
+        started_monotonic = time.monotonic()
         last_event_at = [time.monotonic()]
         stop_heartbeat = threading.Event()
 
@@ -196,62 +316,147 @@ def _run_market_job(job_id, requested_date):
             return on_event(*args, **kwargs)
 
         def emit_heartbeat():
-            # Codex 网页搜索/推理可能长期没有 JSONL 事件，心跳用于确认进程仍活着。
             while not stop_heartbeat.wait(10):
                 if last_event_at[0] < time.monotonic() - 5:
-                    event_touch(f"运行中 {int(time.monotonic() - started_at)} 秒；等待 Codex 新事件")
+                    event_touch(f"运行中 {int(time.monotonic() - started_monotonic)} 秒；等待新事件")
 
-        heartbeat = threading.Thread(target=emit_heartbeat, daemon=True, name=f"market-heartbeat-{job_id}")
+        heartbeat = threading.Thread(
+            target=emit_heartbeat,
+            daemon=True,
+            name=f"{module}-heartbeat-{job_id}",
+        )
         heartbeat.start()
         try:
             result = runner.run(job, event_touch)
         finally:
             stop_heartbeat.set()
+
         report_path = result.get("report_path", "")
         tokens = int(result.get("tokens", 0))
         session_id = result.get("session_id", "")
         final_log_path = result.get("log_path", str(log_path))
-        activity = "报告生成完成并已通过结构校验"
-        con = state.connect(DB); state.init_db(con)
+        finished_at = datetime.datetime.now().astimezone()
+        user_log_path = write_user_log(
+            report_path=report_path,
+            period=requested_date,
+            started_at=started_at,
+            finished_at=finished_at,
+            result="成功",
+            task_content=task_content,
+        )
+        run_metadata.update(
+            {
+                "status": "done",
+                "finished_at": finished_at.isoformat(),
+                "duration_seconds": max(0, int((finished_at - started_at).total_seconds())),
+                "report_path": report_path,
+                "user_log_path": str(user_log_path),
+                "codex_log_path": final_log_path,
+                "stderr_path": result.get("stderr_path", str(stderr_path)),
+                "tokens": tokens,
+                "model": result.get("model"),
+                "model_attempts": result.get("model_attempts"),
+                "collection": result.get("collection"),
+            }
+        )
+        _write_run_metadata(metadata_path, run_metadata)
+
+        con = state.connect(DB)
+        state.init_db(con)
         try:
             ensure_market_job_columns(con)
-            con.execute("""UPDATE market_jobs
-                           SET status='done', report_path=?, session_id=?, tokens=?,
-                               activity=?, log_path=?, events_json=?, updated_at=?, finished_at=?
-                           WHERE id=?""",
-                        (report_path, session_id, tokens, activity, final_log_path,
-                         json.dumps(job_events[-50:], ensure_ascii=False), state.now(), state.now(), job_id)); con.commit()
+            con.execute(
+                """UPDATE market_jobs
+                   SET status='done', report_path=?, session_id=?, tokens=?,
+                       activity=?, log_path=?, user_log_path=?, full_log_dir=?,
+                       events_json=?, updated_at=?, finished_at=?
+                   WHERE id=?""",
+                (
+                    report_path,
+                    session_id,
+                    tokens,
+                    "报告生成完成并已通过结构校验",
+                    final_log_path,
+                    str(user_log_path),
+                    str(run_dir),
+                    json.dumps(job_events[-50:], ensure_ascii=False),
+                    state.now(),
+                    state.now(),
+                    job_id,
+                ),
+            )
+            con.commit()
         finally:
             con.close()
     except Exception as exc:
-        con = state.connect(DB); state.init_db(con)
+        finished_at = datetime.datetime.now().astimezone()
+        run_metadata.update(
+            {
+                "status": "failed",
+                "finished_at": finished_at.isoformat(),
+                "duration_seconds": max(0, int((finished_at - started_at).total_seconds())),
+                "error": str(exc),
+                "codex_log_path": str(log_path),
+                "stderr_path": str(stderr_path),
+            }
+        )
+        _write_run_metadata(metadata_path, run_metadata)
+        con = state.connect(DB)
+        state.init_db(con)
         try:
             ensure_market_job_columns(con)
-            con.execute("""UPDATE market_jobs
-                           SET status='failed', error=?, activity=?, log_path=?, events_json=?, updated_at=?, finished_at=?
-                           WHERE id=?""",
-                        (str(exc), f"失败:{str(exc)[-300:]}", str(log_path),
-                         json.dumps(job_events[-50:], ensure_ascii=False), state.now(), state.now(), job_id)); con.commit()
+            con.execute(
+                """UPDATE market_jobs
+                   SET status='failed', error=?, activity=?, log_path=?, events_json=?, updated_at=?, finished_at=?
+                   WHERE id=?""",
+                (
+                    str(exc),
+                    f"失败:{str(exc)[-300:]}",
+                    str(log_path),
+                    json.dumps(job_events[-50:], ensure_ascii=False),
+                    state.now(),
+                    state.now(),
+                    job_id,
+                ),
+            )
+            con.commit()
         finally:
             con.close()
 
 
-def create_market_job(requested_date=None):
+def create_market_job(requested_date=None, profile_key=None, module="market"):
+    if module not in {"market", "platform"}:
+        raise ValueError(f"未知报告模块: {module}")
+    profile = get_profile(profile_key or FANQIE_LONG.key) if module == "platform" else None
     date_text = requested_date or datetime.date.today().strftime("%Y-%m")
     if not re.fullmatch(r"\d{4}-\d{2}", date_text):
         raise ValueError("日期格式应为 YYYY-MM")
-    con = state.connect(DB); state.init_db(con)
+
+    con = state.connect(DB)
+    state.init_db(con)
     try:
         ensure_market_job_columns(con)
-        running = con.execute("SELECT COUNT(*) n FROM market_jobs WHERE status IN ('queued','running')").fetchone()["n"]
+        running = con.execute(
+            "SELECT COUNT(*) n FROM market_jobs WHERE status IN ('queued','running')"
+        ).fetchone()["n"]
         if running:
-            raise RuntimeError("已有市场风向任务在运行")
-        cur = con.execute("INSERT INTO market_jobs(status) VALUES('queued')")
+            raise RuntimeError("已有报告任务在运行")
+        profile_value = profile.key if profile else "original-market"
+        cur = con.execute(
+            "INSERT INTO market_jobs(status, profile, module) VALUES('queued', ?, ?)",
+            (profile_value, module),
+        )
         job_id = cur.lastrowid
         con.commit()
     finally:
         con.close()
-    thread = threading.Thread(target=_run_market_job, args=(job_id, date_text), daemon=True, name=f"market-job-{job_id}")
+
+    thread = threading.Thread(
+        target=_run_market_job,
+        args=(job_id, date_text, module, profile.key if profile else None),
+        daemon=True,
+        name=f"{module}-job-{job_id}",
+    )
     thread.start()
     return job_id
 
@@ -283,19 +488,62 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/state":
             return self.send_json(api_state())
         if path == "/api/market":
-            return self.send_json({"reports": market_reports(), "jobs": market_jobs()})
+            return self.send_json({"reports": market_reports(), "jobs": market_jobs("market")})
+        if path == "/api/platform-scan":
+            return self.send_json({"reports": platform_reports(), "jobs": market_jobs("platform"), "profiles": profile_options()})
+        if path == "/api/model-config":
+            try:
+                return self.send_json(public_model_config())
+            except Exception as exc:
+                return self.send_json({"error": str(exc)}, 500)
         if path == "/api/demo/reset":
             return self.send_json(reset_demo())
         return super().do_GET()
 
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
+        if path == "/api/model-config/models":
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                if length > 65536:
+                    raise ValueError("请求内容过大")
+                payload = json.loads(self.rfile.read(length) or b"{}")
+                return self.send_json(fetch_available_models(payload))
+            except Exception as exc:
+                return self.send_json({"error": str(exc)}, 400)
+        if path == "/api/model-config":
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                if length > 65536:
+                    raise ValueError("配置内容过大")
+                payload = json.loads(self.rfile.read(length) or b"{}")
+                return self.send_json({"ok": True, "config": save_model_config(payload)})
+            except Exception as exc:
+                return self.send_json({"error": str(exc)}, 400)
+        if path == "/api/model-config/reset":
+            try:
+                return self.send_json({"ok": True, "config": reset_model_config()})
+            except Exception as exc:
+                return self.send_json({"error": str(exc)}, 400)
         if path == "/api/market/generate":
             try:
                 length = int(self.headers.get("Content-Length", 0))
                 payload = json.loads(self.rfile.read(length) or b"{}")
                 with market_lock:
-                    job_id = create_market_job(payload.get("date"))
+                    job_id = create_market_job(payload.get("date"), module="market")
+                return self.send_json({"ok": True, "job_id": job_id})
+            except Exception as exc:
+                return self.send_json({"error": str(exc)}, 400)
+        if path == "/api/platform-scan/generate":
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                payload = json.loads(self.rfile.read(length) or b"{}")
+                with market_lock:
+                    job_id = create_market_job(
+                        payload.get("date"),
+                        payload.get("profile") or FANQIE_LONG.key,
+                        module="platform",
+                    )
                 return self.send_json({"ok": True, "job_id": job_id})
             except Exception as exc:
                 return self.send_json({"error": str(exc)}, 400)

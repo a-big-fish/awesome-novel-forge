@@ -1,0 +1,20 @@
+{
+  "name": "novel-creator-local",
+  "interface": {
+    "displayName": "Novel Creator Local"
+  },
+  "plugins": [
+    {
+      "name": "novel-market-scan",
+      "source": {
+        "source": "local",
+        "path": "./plugins/novel-market-scan"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

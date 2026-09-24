@@ -68,6 +68,20 @@ button.primary:disabled{background:transparent;border:1px solid var(--line);colo
 button.ghost{border:1px solid var(--line);background:#fff;color:var(--ink);padding:.55rem 1.2rem;border-radius:4px;cursor:pointer}
 button.danger{border:1px solid rgba(179,64,42,.4);background:rgba(179,64,42,.08);color:var(--red);padding:.55rem 1.2rem;border-radius:4px;cursor:pointer}
 textarea{width:100%;min-height:68px;border:1px solid var(--line);border-radius:5px;padding:.6rem;font:inherit;resize:vertical}
+.settings-shell{display:grid;grid-template-columns:minmax(240px,.75fr) minmax(420px,1.25fr);gap:1px;background:var(--line);border:1px solid var(--line);border-radius:6px;overflow:hidden;max-width:920px}
+.settings-note,.settings-form{background:var(--card);padding:1.5rem}
+.settings-note{background:#282724;color:#f3f0e9;display:flex;flex-direction:column;justify-content:space-between;min-height:380px}
+.settings-note h2{font-size:1.45rem;line-height:1.3}.settings-note p{color:#bbb5aa;font-size:.88rem;max-width:34ch}
+.settings-file{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.76rem;color:#e4a78f;border-top:1px solid #4b4842;padding-top:1rem}
+.settings-form{display:grid;gap:1rem;align-content:start}
+.field{display:grid;gap:.35rem}.field label{font-size:.82rem;font-weight:600}.field small{color:var(--muted);font-size:.74rem}
+.field-head{display:flex;align-items:center;justify-content:space-between;gap:1rem}.field-head button{padding:.28rem .6rem;font-size:.76rem}
+.field input{width:100%;border:1px solid var(--line);border-radius:4px;background:#fff;color:var(--ink);padding:.7rem .75rem;font:inherit;outline:none}
+.field input:focus{border-color:var(--ink);box-shadow:0 0 0 2px rgba(32,30,27,.08)}
+.model-picker{width:100%;border:1px solid var(--line);border-radius:4px;background:var(--paper);color:var(--ink);padding:.62rem .7rem;font:inherit}
+.model-map{border:1px solid var(--line);border-radius:5px;overflow:hidden}.model-map-head,.model-map-row{display:grid;grid-template-columns:minmax(0,1fr) 92px 70px;gap:.65rem;align-items:center;padding:.6rem .7rem}.model-map-head{background:var(--paper);color:var(--muted);font-size:.72rem}.model-map-row{border-top:1px solid var(--line)}.model-map-row input[type=text]{width:100%;border:1px solid var(--line);border-radius:4px;background:#fff;color:var(--ink);padding:.58rem .65rem;font:inherit}.context-check{display:flex;align-items:center;gap:.4rem;font-size:.78rem;color:var(--muted)}.model-remove{border:0;background:none;color:var(--muted);cursor:pointer;font-size:.78rem}.model-remove:hover{color:var(--red)}.model-add{justify-self:start;padding:.38rem .7rem!important}
+.settings-actions{display:flex;align-items:center;justify-content:space-between;gap:1rem;border-top:1px solid var(--line);padding-top:1rem;margin-top:.3rem}
+.config-state{font-size:.78rem;color:var(--muted)}.config-state.ok{color:var(--green)}.config-state.error{color:var(--red)}
 .muted{color:var(--muted)}.empty{padding:3rem;text-align:center;color:var(--muted)}
 .market-grid{display:grid;grid-template-columns:280px 1fr;gap:1rem;align-items:start;margin-top:1.2rem}
 .market-list,.market-body{background:var(--card);border:1px solid var(--line);border-radius:6px}
@@ -86,6 +100,9 @@ textarea{width:100%;min-height:68px;border:1px solid var(--line);border-radius:5
 .market-body table{width:100%;border-collapse:collapse;font-size:.82rem;margin:.6rem 0 1rem}
 .market-body th,.market-body td{border-bottom:1px solid var(--line);padding:.45rem .5rem;text-align:left}
 .market-body th{color:var(--muted);font-weight:500}
+.market-log{margin-top:1.4rem;border-top:1px solid var(--line);padding-top:.8rem}
+.market-log summary{cursor:pointer;color:var(--muted);font-size:.82rem}
+.market-log .log-body{margin-top:.8rem;background:var(--paper);border:1px solid var(--line);padding:.8rem 1rem}
 .market-empty{padding:2.5rem;text-align:center;color:var(--muted)}
 .codex-status{position:fixed;left:0;right:0;bottom:0;z-index:8;display:flex;flex-wrap:wrap;gap:.3rem .8rem;align-items:center;min-height:44px;padding:.55rem 2rem;background:rgba(255,255,255,.94);backdrop-filter:blur(8px);border-top:1px solid var(--line);font-size:.8rem;color:var(--muted)}
 .codex-status .main{flex:1;display:flex;gap:.8rem;align-items:center;min-width:0}
@@ -98,7 +115,7 @@ textarea{width:100%;min-height:68px;border:1px solid var(--line);border-radius:5
 .codex-status.failed .dot{background:var(--red)}
 .codex-status .activity{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .codex-status .meta{flex:0 0 auto;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
-@media(max-width:900px){.grid,.review{grid-template-columns:1fr}.market-grid{grid-template-columns:1fr}.market-list,.market-body{max-height:none}.codex-status{padding:.55rem 1rem}.codex-status .meta{display:none}}
+@media(max-width:900px){.grid,.review,.settings-shell{grid-template-columns:1fr}.settings-note{min-height:230px}.market-grid{grid-template-columns:1fr}.market-list,.market-body{max-height:none}.codex-status{padding:.55rem 1rem}.codex-status .meta{display:none}}
 
 </style>
 </head>
@@ -108,6 +125,8 @@ textarea{width:100%;min-height:68px;border:1px solid var(--line);border-radius:5
   <nav>
     <button class="tab active" data-page="dashboard">仪表盘</button>
     <button class="tab" data-page="market">市场风向</button>
+    <button class="tab" data-page="platform-scan">平台雷达</button>
+    <button class="tab" data-page="model-config">模型配置</button>
     <button class="tab" data-page="flow">工作进程</button>
     <button class="tab" data-page="review">审批 <span id="approval-badge"></span></button>
     <button class="ghost" onclick="resetDemo()">重置演示</button>
@@ -116,6 +135,8 @@ textarea{width:100%;min-height:68px;border:1px solid var(--line);border-radius:5
 <main>
   <section id="dashboard" class="page active"></section>
   <section id="market" class="page"></section>
+  <section id="platform-scan" class="page"></section>
+  <section id="model-config" class="page"></section>
   <section id="flow" class="page"></section>
   <section id="review" class="page"></section>
 </main>
@@ -123,7 +144,7 @@ textarea{width:100%;min-height:68px;border:1px solid var(--line);border-radius:5
 
 <script>
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
-let DATA=null, selectedFile=null;
+let DATA=null, selectedFile=null, MODEL_CONFIG=null, MODEL_CONFIG_RENDER_KEY='';
 
 function goto(page){
   $$('.tab').forEach(x=>x.classList.toggle('active',x.dataset.page===page));
@@ -230,7 +251,110 @@ function renderReview(){
 
 function selectFile(path){selectedFile=path;renderReview()}
 
+function renderModelConfig(force=false){
+  const key=JSON.stringify(MODEL_CONFIG||{});
+  if(!force && key===MODEL_CONFIG_RENDER_KEY) return;
+  const c=MODEL_CONFIG||{};
+  const models=(c.MODELS?.length?c.MODELS:[{name:'',context_1m:false}]);
+  const keyState=c.api_key_configured?`已配置 ${esc(c.api_key_hint||'')}`:'尚未配置';
+  const modeState=c.use_local_codex?'当前使用默认配置：本机 Codex CLI（沿用本机已有登录、模型和用户配置）':'当前使用自定义模型网关配置';
+  $('#model-config').innerHTML=`
+    <div class="kicker">model gateway</div>
+    <h1>模型配置</h1>
+    <div class="settings-shell">
+      <div class="settings-note">
+        <div><h2>后台模型网关</h2><p>Base URL 与 API Key 统一管理；模型可以手填，也可以从 OpenAI 兼容的 <code>/models</code> 接口获取。多个模型按顺序作为主模型与故障切换模型。</p></div>
+        <div class="settings-file">${esc(modeState)}<br><br>落盘文件：${esc(c.config_file||'.lllm_config')}<br>API Key 不通过接口回显<br>自定义模式下第 1 个模型为主模型，失败后依次切换</div>
+      </div>
+      <form class="settings-form" onsubmit="saveModelConfig(event)">
+        <div class="field"><label for="model-base-url">Base URL</label><input id="model-base-url" name="BASEURL" type="url" autocomplete="url" required value="${esc(c.BASEURL||'')}" placeholder="https://api.do.top/v1"><small>例如 https://api.do.top/v1；系统会请求该地址下的 /models。</small></div>
+        <div class="field"><label for="model-api-key">API Key</label><input id="model-api-key" name="APIKEY" type="password" autocomplete="new-password" placeholder="${c.api_key_configured?'留空以保留现有密钥':'输入 API Key'}"><small>${keyState}。保存后输入框会清空。</small></div>
+        <div class="field">
+          <div class="field-head"><label>请求模型</label><button id="fetch-models" class="ghost" type="button" onclick="fetchModels()">获取模型列表</button></div>
+          <div class="model-map" id="model-pool">
+            <div class="model-map-head"><span>实际请求模型</span><span>声明 1M</span><span></span></div>
+            ${models.map((m,i)=>modelRowHtml(m,i)).join('')}
+          </div>
+          <button class="ghost model-add" type="button" onclick="addModelRow()">+ 添加备用模型</button>
+          <datalist id="available-models"></datalist>
+          <small id="model-fetch-state">按从上到下的顺序请求：第 1 个是主模型；运行失败时自动尝试下一个。模型 ID 可手填，也可从获取到的列表中选择。</small>
+        </div>
+        <div class="settings-actions"><span id="model-config-state" class="config-state">${c.use_local_codex?'未保存完整自定义配置时，任务自动使用本机 Codex CLI':'配置只对新启动的任务生效'}</span><div style="display:flex;gap:.6rem"><button class="ghost" type="button" onclick="resetModelConfig()">重置为默认</button><button id="save-model-config" class="primary" type="submit">保存配置</button></div></div>
+      </form>
+    </div>`;
+  MODEL_CONFIG_RENDER_KEY=key;
+}
+
+function modelRowHtml(model={},index=0){
+  return `<div class="model-map-row" data-model-row><input type="text" list="available-models" value="${esc(model.name||'')}" placeholder="例如 DeepSeek-V4-Flash"><label class="context-check"><input type="checkbox" data-model-1m ${model.context_1m?'checked':''}>1M</label><button class="model-remove" type="button" onclick="removeModelRow(this)">移除</button></div>`;
+}
+function addModelRow(){
+  $('#model-pool').insertAdjacentHTML('beforeend',modelRowHtml({},document.querySelectorAll('[data-model-row]').length));
+}
+function removeModelRow(button){
+  const rows=[...document.querySelectorAll('[data-model-row]')];
+  if(rows.length===1){rows[0].querySelector('input[type=text]').value='';rows[0].querySelector('[data-model-1m]').checked=false;return}
+  button.closest('[data-model-row]').remove();
+}
+
+async function saveModelConfig(event){
+  event.preventDefault();
+  const button=$('#save-model-config'), state=$('#model-config-state');
+  button.disabled=true; state.className='config-state'; state.textContent='正在保存…';
+  const models=[...document.querySelectorAll('[data-model-row]')].map(row=>({name:row.querySelector('input[type=text]').value.trim(),context_1m:row.querySelector('[data-model-1m]').checked})).filter(x=>x.name);
+  const payload={BASEURL:$('#model-base-url').value,APIKEY:$('#model-api-key').value,MODELS:models};
+  try{
+    const res=await fetch('/api/model-config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const data=await res.json();
+    if(!res.ok) throw new Error(data.error||'保存失败');
+    MODEL_CONFIG=data.config; renderModelConfig(true);
+    const saved=$('#model-config-state'); saved.className='config-state ok'; saved.textContent='已保存，新任务将使用这组配置';
+  }catch(error){
+    state.className='config-state error'; state.textContent=error.message;
+  }finally{
+    const current=$('#save-model-config'); if(current) current.disabled=false;
+  }
+}
+
+async function resetModelConfig(){
+  if(!confirm('重置后将删除自定义模型网关配置，并恢复使用本机 Codex CLI 的默认配置。继续吗？')) return;
+  const state=$('#model-config-state'); state.className='config-state'; state.textContent='正在重置…';
+  try{
+    const res=await fetch('/api/model-config/reset',{method:'POST'});
+    const data=await res.json();
+    if(!res.ok) throw new Error(data.error||'重置失败');
+    MODEL_CONFIG=data.config; renderModelConfig(true);
+    const current=$('#model-config-state'); current.className='config-state ok'; current.textContent='已恢复默认配置：后续任务使用本机 Codex CLI';
+  }catch(error){
+    state.className='config-state error'; state.textContent=error.message;
+  }
+}
+
+async function fetchModels(){
+  const button=$('#fetch-models'), state=$('#model-fetch-state'), picker=$('#available-models');
+  button.disabled=true; state.textContent='正在查询 /models…';
+  const payload={BASEURL:$('#model-base-url').value,APIKEY:$('#model-api-key').value};
+  try{
+    const res=await fetch('/api/model-config/models',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const data=await res.json();
+    if(!res.ok) throw new Error(data.error||'获取模型失败');
+    picker.replaceChildren(...data.models.map(id=>new Option(id,id)));
+    state.textContent=`已从 ${data.endpoint} 取得 ${data.count} 个模型。现在可直接选择模型，也可继续手填。`;
+  }catch(error){
+    picker.replaceChildren(); state.textContent=error.message;
+  }finally{
+    button.disabled=false;
+  }
+}
+
+async function loadModelConfig(){
+  const res=await fetch('/api/model-config');
+  MODEL_CONFIG=await res.json();
+  renderModelConfig();
+}
+
 let MARKET=[], MARKET_JOBS=[], selectedMarket=null, MARKET_LOADING=false, MARKET_RENDER_KEY='';
+let PLATFORM=[], PLATFORM_JOBS=[], PLATFORM_PROFILES=[], selectedPlatform=null, selectedPlatformProfile='fanqie-long', PLATFORM_LOADING=false, PLATFORM_RENDER_KEY='';
 
 function inlineMarkdown(s){
   return esc(s).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>');
@@ -270,17 +394,23 @@ function marketStatus(job){
   return labels[job.status]||job.status;
 }
 
+function latestJob(jobs){return jobs?.[0]||null}
+function activeJob(jobs){return jobs.find(j=>j.status==='queued'||j.status==='running')}
+
 function renderCodexStatus(){
   const el=$('#codex-status'); if(!el) return;
-  const active=MARKET_JOBS.find(j=>j.status==='queued'||j.status==='running');
-  const job=active||MARKET_JOBS[0];
+  const activeMarket=activeJob(MARKET_JOBS), activePlatform=activeJob(PLATFORM_JOBS);
+  const active=activeMarket||activePlatform;
+  const fallback=[latestJob(MARKET_JOBS),latestJob(PLATFORM_JOBS)].filter(Boolean).sort((a,b)=>(b.id||0)-(a.id||0))[0];
+  const job=active||fallback;
+  const moduleName=(job?.module==='platform')?'平台雷达':'市场风向';
   const state=active?'active':job?.status||'idle';
   const label=job?marketStatus(job):'空闲';
   const activity=active?(job.activity||'正在启动 Codex CLI...'):job?.activity||'暂无 Codex 任务';
   const meta=job?.log_path?String(job.log_path).split(/[\\/]/).pop():'';
   const events=(job?.events||[]).slice(0,5);
   el.className=`codex-status ${state}`;
-  el.innerHTML=`<span class="dot"></span><span>Codex CLI · 市场风向</span>
+  el.innerHTML=`<span class="dot"></span><span>Codex CLI · ${moduleName}</span>
     <div class="main">
       <span class="activity" title="${esc(activity)}">${esc(activity)}</span>
       <span class="meta">${esc(label)}${meta?` · ${esc(meta)}`:''}</span>
@@ -299,17 +429,16 @@ function marketRenderKey(){
 
 function renderMarket(force=false){
   const key=marketRenderKey();
-  // 轮询只更新底部 Codex 状态；避免整体重绘清掉报告浏览位置。
   if(!force && MARKET_RENDER_KEY===key){ renderCodexStatus(); return; }
   const report=MARKET.find(r=>r.id===selectedMarket)||MARKET[0];
   const job=MARKET_JOBS[0];
-  const busy=MARKET_LOADING||MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running');
-  const listScroll=document.querySelector('.market-list')?.scrollTop||0;
-  const bodyScroll=document.querySelector('.market-body')?.scrollTop||0;
+  const busy=MARKET_LOADING||MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running')||PLATFORM_JOBS.some(j=>j.status==='queued'||j.status==='running');
+  const listScroll=document.querySelector('#market .market-list')?.scrollTop||0;
+  const bodyScroll=document.querySelector('#market .market-body')?.scrollTop||0;
   $('#market').innerHTML=`
-    <div class="kicker">market research</div>
+    <div class="kicker">original market research</div>
     <div style="display:flex;justify-content:space-between;align-items:end;gap:1rem">
-      <div><h1>市场风向</h1><div class="muted" style="font-size:.84rem">由市场调研 Agent 汇总番茄首页黑马、热点词云与榜单趋势。</div></div>
+      <div><h1>市场风向</h1><div class="muted" style="font-size:.84rem">保留你原先编写的市场风向 Skill：直接读取热点词云、趋势与话题来源，生成综合报告；不加载平台长篇/短篇借鉴策略。</div></div>
       <div style="display:flex;align-items:center;gap:.7rem">
         <span class="muted" style="font-size:.78rem">${job?marketStatus(job):'暂无任务'}</span>
         <button class="primary" ${busy?'disabled':''} onclick="generateMarket()">${busy ? '生成中...' : '生成最新报告'}</button>
@@ -317,17 +446,16 @@ function renderMarket(force=false){
     </div>
     <div class="market-grid">
       <div class="market-list">
-        <h2 style="padding:0 1rem">报告</h2>
+        <h2 style="padding:0 1rem">综合报告</h2>
         ${MARKET.map(r=>`<button class="market-item ${r.id===report?.id?'on':''}" data-id="${esc(r.id)}" onclick="selectMarket(this.dataset.id)"><span>${esc(r.title)}</span><small>${esc(r.date)} · ${fmt(r.size/1024,1)} KB</small></button>`).join('')}
-        <p class="muted" style="padding:.8rem 1rem 0;font-size:.78rem">报告写入 /novels/风向报告，生成后自动刷新。</p>
+        <p class="muted" style="padding:.8rem 1rem 0;font-size:.78rem">报告写入 /novels/风向报告。</p>
       </div>
       <div class="market-body">
-        ${report?`<h2>${esc(report.title)}</h2><div class="muted" style="font-size:.78rem;margin-bottom:1rem">${esc(report.path)}</div><div>${markdownToHtml(report.content)}</div>`:'<div class="market-empty">暂无市场报告</div>'}
+        ${report?`<h2>${esc(report.title)}</h2><div class="muted" style="font-size:.78rem;margin-bottom:1rem">${esc(report.path)}</div><div>${markdownToHtml(report.content)}</div>${report.log_content?`<details class="market-log"><summary>查看本报告生成记录</summary><div class="log-body">${markdownToHtml(report.log_content)}</div></details>`:''}`:'<div class="market-empty">暂无市场风向报告</div>'}
       </div>
     </div>`;
-  // 只在真的重建后恢复滚动位置。
-  const list=document.querySelector('.market-list');
-  const body=document.querySelector('.market-body');
+  const list=document.querySelector('#market .market-list');
+  const body=document.querySelector('#market .market-body');
   if(list) list.scrollTop=listScroll;
   if(body) body.scrollTop=bodyScroll;
   MARKET_RENDER_KEY=key;
@@ -337,7 +465,7 @@ function renderMarket(force=false){
 function selectMarket(id){selectedMarket=id;renderMarket(true)}
 
 async function generateMarket(){
-  if(MARKET_LOADING || MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running')) return;
+  if(MARKET_LOADING || MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running') || PLATFORM_JOBS.some(j=>j.status==='queued'||j.status==='running')) return;
   MARKET_LOADING=true; renderMarket();
   try {
     const res=await fetch('/api/market/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
@@ -346,6 +474,70 @@ async function generateMarket(){
     selectedMarket=null; await loadMarket();
   } finally {
     MARKET_LOADING=false; renderMarket();
+  }
+}
+
+function platformRenderKey(){
+  return JSON.stringify({
+    reports:PLATFORM.map(r=>[r.id,r.title,r.size]),
+    profiles:PLATFORM_PROFILES.map(p=>[p.key,p.name]),
+    selected:selectedPlatform,
+    profile:selectedPlatformProfile,
+    status:PLATFORM_JOBS[0]?.status,
+    busy:PLATFORM_LOADING
+  });
+}
+
+function renderPlatform(force=false){
+  const key=platformRenderKey();
+  if(!force && PLATFORM_RENDER_KEY===key){ renderCodexStatus(); return; }
+  const report=PLATFORM.find(r=>r.id===selectedPlatform)||PLATFORM[0];
+  const job=PLATFORM_JOBS[0];
+  const busy=PLATFORM_LOADING||PLATFORM_JOBS.some(j=>j.status==='queued'||j.status==='running')||MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running');
+  const listScroll=document.querySelector('#platform-scan .market-list')?.scrollTop||0;
+  const bodyScroll=document.querySelector('#platform-scan .market-body')?.scrollTop||0;
+  $('#platform-scan').innerHTML=`
+    <div class="kicker">platform radar</div>
+    <div style="display:flex;justify-content:space-between;align-items:end;gap:1rem">
+      <div><h1>平台雷达</h1><div class="muted" style="font-size:.84rem">这里承载借鉴的各平台扫榜策略。目前包含番茄长篇、番茄短篇；以后新增起点、晋江、七猫等策略也统一放在这里。</div></div>
+      <div style="display:flex;align-items:center;gap:.7rem">
+        <span class="muted" style="font-size:.78rem">${job?marketStatus(job):'暂无任务'}</span>
+        <select aria-label="平台策略" ${busy?'disabled':''} onchange="selectedPlatformProfile=this.value;renderPlatform(true)" style="border:1px solid var(--line);background:#fff;padding:.5rem .65rem;border-radius:4px">
+          ${PLATFORM_PROFILES.map(p=>`<option value="${esc(p.key)}" ${p.key===selectedPlatformProfile?'selected':''}>${esc(p.name)}</option>`).join('')}
+        </select>
+        <button class="primary" ${busy?'disabled':''} onclick="generatePlatform()">${busy ? '生成中...' : '生成平台报告'}</button>
+      </div>
+    </div>
+    <div class="market-grid">
+      <div class="market-list">
+        <h2 style="padding:0 1rem">平台报告</h2>
+        ${PLATFORM.map(r=>`<button class="market-item ${r.id===report?.id?'on':''}" data-id="${esc(r.id)}" onclick="selectPlatform(this.dataset.id)"><span>${esc(r.title)}</span><small>${esc(r.date)} · ${fmt(r.size/1024,1)} KB</small></button>`).join('')}
+        <p class="muted" style="padding:.8rem 1rem 0;font-size:.78rem">新报告写入 /novels/平台雷达；旧版平台报告仍兼容显示。</p>
+      </div>
+      <div class="market-body">
+        ${report?`<h2>${esc(report.title)}</h2><div class="muted" style="font-size:.78rem;margin-bottom:1rem">${esc(report.path)}</div><div>${markdownToHtml(report.content)}</div>${report.log_content?`<details class="market-log"><summary>查看本报告生成记录</summary><div class="log-body">${markdownToHtml(report.log_content)}</div></details>`:''}`:'<div class="market-empty">暂无平台雷达报告</div>'}
+      </div>
+    </div>`;
+  const list=document.querySelector('#platform-scan .market-list');
+  const body=document.querySelector('#platform-scan .market-body');
+  if(list) list.scrollTop=listScroll;
+  if(body) body.scrollTop=bodyScroll;
+  PLATFORM_RENDER_KEY=key;
+  renderCodexStatus();
+}
+
+function selectPlatform(id){selectedPlatform=id;renderPlatform(true)}
+
+async function generatePlatform(){
+  if(PLATFORM_LOADING || PLATFORM_JOBS.some(j=>j.status==='queued'||j.status==='running') || MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running')) return;
+  PLATFORM_LOADING=true; renderPlatform();
+  try {
+    const res=await fetch('/api/platform-scan/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({profile:selectedPlatformProfile})});
+    const data=await res.json();
+    if(!res.ok){alert(data.error||'平台报告任务创建失败');return}
+    selectedPlatform=null; await loadPlatform();
+  } finally {
+    PLATFORM_LOADING=false; renderPlatform();
   }
 }
 async function decide(decision){
@@ -359,15 +551,18 @@ async function resetDemo(){await fetch('/api/demo/reset');await load()}
 
 function render(){
   $('#approval-badge').textContent=DATA.approval?.decision==='pending'?'●':'';
-  renderDashboard();renderMarket();renderFlow();renderReview();
+  renderDashboard();renderMarket();renderPlatform();renderModelConfig();renderFlow();renderReview();
 }
 async function loadMarket(){
-  const res=await fetch('/api/market');const data=await res.json();MARKET=data.reports||[];MARKET_JOBS=data.jobs||[];renderMarket();
+  const res=await fetch('/api/market');const data=await res.json();MARKET=data.reports||[];MARKET_JOBS=data.jobs||[];renderMarket();renderCodexStatus();
+}
+async function loadPlatform(){
+  const res=await fetch('/api/platform-scan');const data=await res.json();PLATFORM=data.reports||[];PLATFORM_JOBS=data.jobs||[];PLATFORM_PROFILES=data.profiles||[];renderPlatform();renderCodexStatus();
 }
 async function load(){
   const res=await fetch('/api/state');DATA=await res.json();render();
 }
-load();loadMarket();setInterval(load,3000);setInterval(loadMarket,2000);
+load();loadMarket();loadPlatform();loadModelConfig();setInterval(load,3000);setInterval(loadMarket,2000);setInterval(loadPlatform,2000);
 </script>
 </body>
 </html>

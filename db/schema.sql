@@ -72,6 +72,10 @@ CREATE TABLE IF NOT EXISTS market_jobs(
   activity TEXT DEFAULT '',
   log_path TEXT, pid INTEGER,
   events_json TEXT DEFAULT '[]',
+  profile TEXT DEFAULT 'fanqie-long',
+  module TEXT DEFAULT 'market',        -- market|platform
+  user_log_path TEXT,
+  full_log_dir TEXT,
   created_at TEXT DEFAULT (datetime('now','localtime')),
   updated_at TEXT,
   finished_at TEXT

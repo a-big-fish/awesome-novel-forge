@@ -4,9 +4,19 @@ import pathlib
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import orchestrator.server as server
-from worker.market_runner import MockMarketRunner, validate_report
+from worker.market_runner import (
+    MockMarketRunner,
+    publish_report,
+    user_log_path_for,
+    validate_report,
+    write_user_log,
+)
+from market.collectors.fanqie import collect_fanqie_facts
+from market.profiles import FANQIE_LONG, FANQIE_SHORT, get_profile
 
 
 class MarketTests(unittest.TestCase):
@@ -36,6 +46,83 @@ class MarketTests(unittest.TestCase):
                 server.MARKET_REPORT_DIR = old_dir
             self.assertEqual([r["date"] for r in reports], ["2026-09", "2026-08"])
 
+    def test_reports_keep_long_and_short_for_same_period(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            report_dir = root / "风向报告"
+            report_dir.mkdir()
+            (report_dir / "番茄长篇市场风向报告_2026-09.md").write_text("# 长篇", encoding="utf-8")
+            (report_dir / "番茄短篇市场风向报告_2026-09.md").write_text("# 短篇", encoding="utf-8")
+            old_root, old_market_dir, old_platform_dir = server.NOVELS_ROOT, server.MARKET_REPORT_DIR, server.PLATFORM_REPORT_DIR
+            server.NOVELS_ROOT, server.MARKET_REPORT_DIR, server.PLATFORM_REPORT_DIR = root, report_dir, report_dir
+            try:
+                reports = server.platform_reports()
+            finally:
+                server.NOVELS_ROOT, server.MARKET_REPORT_DIR, server.PLATFORM_REPORT_DIR = old_root, old_market_dir, old_platform_dir
+            self.assertEqual({item["profile"] for item in reports}, {"fanqie-long", "fanqie-short"})
+
+    def test_report_exposes_bound_user_log(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            report_dir = root / "风向报告"
+            report_dir.mkdir()
+            report = report_dir / "番茄小说热点风向报告_2026-09.md"
+            report.write_text("# 新报告", encoding="utf-8")
+            log = user_log_path_for(report)
+            log.parent.mkdir()
+            log.write_text("# 生成记录\n\n- 执行结果：成功\n", encoding="utf-8")
+            old_root, old_dir = server.NOVELS_ROOT, server.MARKET_REPORT_DIR
+            server.NOVELS_ROOT = root
+            server.MARKET_REPORT_DIR = report_dir
+            try:
+                item = server.market_reports()[0]
+            finally:
+                server.NOVELS_ROOT = old_root
+                server.MARKET_REPORT_DIR = old_dir
+            self.assertEqual(item["log_path"], str(log))
+            self.assertIn("执行结果：成功", item["log_content"])
+
+    def test_user_log_is_overwritten_and_contains_only_summary_fields(self):
+        with tempfile.TemporaryDirectory() as td:
+            report = pathlib.Path(td) / "番茄小说热点风向报告_2026-09.md"
+            report.write_text("# 报告", encoding="utf-8")
+            tz = timezone(timedelta(hours=8))
+            start = datetime(2026, 9, 23, 10, 16, 2, tzinfo=tz)
+            finish = datetime(2026, 9, 23, 10, 25, 41, tzinfo=tz)
+            log = write_user_log(
+                report_path=report,
+                period="2026-09",
+                started_at=start,
+                finished_at=finish,
+                result="成功",
+            )
+            first = log.read_text(encoding="utf-8")
+            self.assertIn("- 任务开始：2026-09-23 10:16:02 +08:00", first)
+            self.assertIn("- 执行耗时：9分39秒", first)
+            self.assertIn("- 对应报告：番茄小说热点风向报告_2026-09.md", first)
+            write_user_log(
+                report_path=report,
+                period="2026-09",
+                started_at=start,
+                finished_at=start + timedelta(seconds=3),
+                result="成功",
+            )
+            second = log.read_text(encoding="utf-8")
+            self.assertEqual(second.count("# 生成记录"), 1)
+            self.assertIn("- 执行耗时：3秒", second)
+            self.assertNotIn("9分39秒", second)
+
+    def test_invalid_rerun_keeps_previous_report(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            report = root / "番茄小说热点风向报告_2026-09.md"
+            staged = root / "staged.md"
+            report.write_text("上一份有效报告", encoding="utf-8")
+            staged.write_text("无效的新报告", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                publish_report(staged, report)
+            self.assertEqual(report.read_text(encoding="utf-8"), "上一份有效报告")
+
     def test_generate_job_transitions_to_done(self):
         with tempfile.TemporaryDirectory() as td:
             db = pathlib.Path(td) / "market.db"
@@ -54,6 +141,12 @@ class MarketTests(unittest.TestCase):
                     time.sleep(0.02)
                 self.assertEqual(job["status"], "done")
                 self.assertTrue(pathlib.Path(job["report_path"]).exists())
+                self.assertTrue(pathlib.Path(job["user_log_path"]).exists())
+                full_log_dir = pathlib.Path(job["full_log_dir"])
+                self.assertEqual(full_log_dir.parent.name, datetime.now().strftime("%Y-%m-%d"))
+                self.assertTrue((full_log_dir / "run.json").exists())
+                self.assertTrue((full_log_dir / "codex.jsonl").exists())
+                self.assertTrue((full_log_dir / "stderr.log").exists())
             finally:
                 server.DB = old_db
                 server.MARKET_REPORT_DIR = old_dir
@@ -63,17 +156,68 @@ class MarketTests(unittest.TestCase):
                     os.environ["MARKET_RUNNER"] = old_env
 
 
-    def test_market_prompt_template_is_bundled_and_complete(self):
-        from worker.market_runner import PROMPT_FILE, SOURCES, build_task_prompt
-        self.assertTrue(PROMPT_FILE.exists())
-        prompt = build_task_prompt(PROMPT_FILE, "2026-09", pathlib.Path("report.md"))
-        for source in SOURCES:
-            self.assertIn(source, prompt)
-        self.assertIn("上升最快作品解析", prompt)
-        self.assertIn("raw/", prompt)
-        self.assertIn("scripts/", prompt)
-        self.assertIn("digests/", prompt)
-        self.assertIn("不得在报告根目录新建任何脚本", prompt)
+    def test_original_market_and_platform_prompts_are_separate(self):
+        from worker.original_market_runner import PROMPT_FILE as ORIGINAL_PROMPT, SOURCES as ORIGINAL_SOURCES, build_original_prompt
+        from worker.market_runner import PROMPT_FILE, build_task_prompt
+        self.assertTrue(ORIGINAL_PROMPT.exists())
+        original = build_original_prompt(ORIGINAL_PROMPT, "2026-09", pathlib.Path("report.md"))
+        for source in ORIGINAL_SOURCES:
+            self.assertIn(source, original)
+        self.assertIn("不加载平台雷达", original)
+        self.assertNotIn("story-long-scan", original)
+
+        platform = build_task_prompt(PROMPT_FILE, "2026-09", pathlib.Path("platform.md"), profile_key="fanqie-long")
+        self.assertIn("story-long-scan", platform)
+        self.assertIn("平台雷达集成采集器已经产生客观榜单", platform)
+        self.assertIn("不要重新执行上游文档中的 agent-browser/CDP", platform)
+
+    def test_long_and_short_profiles_use_distinct_story_references(self):
+        self.assertEqual(get_profile("fanqie-long"), FANQIE_LONG)
+        self.assertEqual(get_profile("fanqie-short"), FANQIE_SHORT)
+        self.assertTrue(any("story-long-scan" in path.name for path in FANQIE_LONG.reference_paths))
+        self.assertTrue(any("story-short-scan" in path.name for path in FANQIE_SHORT.reference_paths))
+        self.assertEqual(FANQIE_LONG.collector_script, FANQIE_SHORT.collector_script)
+
+    def test_short_prompt_separates_facts_from_completion_inference(self):
+        from worker.market_runner import PROMPT_FILE, build_task_prompt
+        with tempfile.TemporaryDirectory() as td:
+            fact = pathlib.Path(td) / "番茄榜单.md"
+            fact.write_text("# facts", encoding="utf-8")
+            prompt = build_task_prompt(
+                PROMPT_FILE,
+                "2026-09",
+                pathlib.Path(td) / "report.md",
+                pathlib.Path(td),
+                "fanqie-short",
+                {"status": "ok", "fact_files": [str(fact)], "error": ""},
+            )
+        self.assertIn("story-short-scan", prompt)
+        self.assertIn(str(fact), prompt)
+        self.assertIn("不得伪造完读率", prompt)
+        self.assertIn("情绪热度", prompt)
+
+    def test_collector_writes_manifest_and_only_archives_facts(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+
+            def fake_run(command, **kwargs):
+                outdir = pathlib.Path(command[command.index("--outdir") + 1])
+                outdir.mkdir(parents=True, exist_ok=True)
+                (outdir / "番茄男频阅读榜_全题材_20260924.md").write_text("# 原始事实", encoding="utf-8")
+                return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+            manifest = collect_fanqie_facts(FANQIE_LONG, root / "work", root / "logs", run_command=fake_run)
+            self.assertEqual(manifest["status"], "ok")
+            self.assertEqual(manifest["upstream_version"], "0.7.10")
+            self.assertEqual(len(manifest["fact_files"]), 1)
+            self.assertTrue((root / "work" / "raw" / "collection-manifest.json").exists())
+            self.assertTrue((root / "logs" / "collector.stdout.log").exists())
+
+    def test_mock_runner_supports_short_profile(self):
+        with tempfile.TemporaryDirectory() as td:
+            result = MockMarketRunner(report_dir=td).run({"date": "2026-08", "profile": "fanqie-short"})
+            validate_report(result["report_path"], "fanqie-short")
+            self.assertIn("番茄短篇市场风向报告", pathlib.Path(result["report_path"]).name)
 
     def test_codex_activity_parses_jsonl_events(self):
         from worker.market_runner import codex_activity
