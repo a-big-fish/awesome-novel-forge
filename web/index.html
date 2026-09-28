@@ -91,6 +91,16 @@ textarea{width:100%;min-height:68px;border:1px solid var(--line);border-radius:5
 .market-item.on{background:var(--paper);border-left-color:var(--red);font-weight:600}
 .market-item small{display:block;color:var(--muted);font-size:.74rem;font-weight:400}
 .market-body{padding:1.2rem 1.4rem;max-height:min(72vh,720px);overflow:auto}
+.radar-run{margin-top:1.2rem;padding:1.1rem 1.25rem;background:var(--card);border:1px solid var(--line);border-radius:6px}
+.radar-run-head{display:flex;justify-content:space-between;flex-wrap:wrap;gap:.35rem 1rem;align-items:baseline;font-size:.86rem}
+.radar-run-head strong{font-family:var(--serif);font-size:1.02rem}
+.radar-run-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.55rem;margin:.9rem 0}
+.radar-step{border-top:3px solid var(--line);padding-top:.45rem;color:var(--muted);font-size:.8rem}
+.radar-step.done{border-color:var(--green);color:var(--ink)}
+.radar-step.current{border-color:var(--red);color:var(--ink);font-weight:600}
+.radar-run-activity{font-size:.84rem;overflow-wrap:anywhere}
+.radar-run details{margin-top:.65rem;color:var(--muted);font-size:.78rem}
+.radar-run summary{cursor:pointer}.radar-run li{margin:.25rem 0 0 1.2rem}
 .market-body h1,.market-body h2,.market-body h3{font-size:1.1rem;margin:1.2rem 0 .6rem}
 .market-body h1:first-child{margin-top:0}
 .market-body p,.market-body li{font-size:.9rem;color:var(--ink)}
@@ -484,6 +494,27 @@ async function generateMarket(){
   }
 }
 
+function jobElapsed(job){
+  const started=Date.parse(String(job?.created_at||'').replace(' ','T'));
+  const ended=job?.finished_at?Date.parse(String(job.finished_at).replace(' ','T')):Date.now();
+  if(!Number.isFinite(started)||!Number.isFinite(ended)) return '';
+  const seconds=Math.max(0,Math.floor((ended-started)/1000));
+  return `${Math.floor(seconds/60)}分${String(seconds%60).padStart(2,'0')}秒`;
+}
+function renderPlatformRun(job){
+  if(!job) return '';
+  const phases=['collect','analyze','publish'];
+  const labels=['采集榜单','分析报告','校验发布'];
+  const index=phases.indexOf(job.phase);
+  const steps=labels.map((label,i)=>`<div class="radar-step ${job.status==='done'||i<index?'done':i===index&&job.status==='running'?'current':''}">${label}</div>`).join('');
+  const events=(job.events||[]).slice(0,8);
+  return `<div class="radar-run">
+    <div class="radar-run-head"><strong>${esc(marketStatus(job))} · ${esc(PLATFORM_PROFILES.find(p=>p.key===job.profile)?.name||job.profile||'平台报告')}</strong><span>已用 <span class="radar-elapsed">${esc(jobElapsed(job))}</span></span></div>
+    <div class="radar-run-steps">${steps}</div>
+    <div class="radar-run-activity" role="status" aria-live="polite">${esc(job.activity||'等待任务事件')}</div>
+    ${events.length?`<details><summary>查看最近进度</summary><ul>${events.map(e=>`<li>${esc(time(e.ts))}　${esc(e.text)}</li>`).join('')}</ul></details>`:''}
+  </div>`;
+}
 function platformRenderKey(){
   return JSON.stringify({
     reports:PLATFORM.map(r=>[r.id,r.title,r.size]),
@@ -492,6 +523,7 @@ function platformRenderKey(){
     profile:selectedPlatformProfile,
     status:PLATFORM_JOBS[0]?.status,
     activity:PLATFORM_JOBS[0]?.activity,
+    phase:PLATFORM_JOBS[0]?.phase,
     offline:PLATFORM_OFFLINE,
     busy:PLATFORM_LOADING
   });
@@ -499,16 +531,21 @@ function platformRenderKey(){
 
 function renderPlatform(force=false){
   const key=platformRenderKey();
-  if(!force && PLATFORM_RENDER_KEY===key){ renderCodexStatus(); return; }
+  if(!force && PLATFORM_RENDER_KEY===key){
+    const elapsed=document.querySelector('#platform-scan .radar-elapsed');
+    if(elapsed) elapsed.textContent=jobElapsed(PLATFORM_JOBS[0]);
+    renderCodexStatus(); return;
+  }
   const report=PLATFORM.find(r=>r.id===selectedPlatform)||PLATFORM[0];
   const job=PLATFORM_JOBS[0];
   const busy=PLATFORM_OFFLINE||PLATFORM_LOADING||PLATFORM_JOBS.some(j=>j.status==='queued'||j.status==='running')||MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running');
   const listScroll=document.querySelector('#platform-scan .market-list')?.scrollTop||0;
   const bodyScroll=document.querySelector('#platform-scan .market-body')?.scrollTop||0;
+  const detailsOpen=!!document.querySelector('#platform-scan .radar-run details')?.open;
   $('#platform-scan').innerHTML=`
     <div class="kicker">platform radar</div>
     <div style="display:flex;justify-content:space-between;align-items:end;gap:1rem">
-      <div><h1>平台雷达</h1><div class="muted" style="font-size:.84rem">目前包含番茄长篇、番茄短篇。生成时先在服务内采集榜单和作品详情，完成后才启动 Codex；采集进度会显示在下方。</div>${PLATFORM_OFFLINE?'<div style="color:#a33;margin-top:.45rem">报告服务未连接。请启动 python -m orchestrator.server，页面会自动重连。</div>':job?.activity?`<div class="muted" style="font-size:.84rem;margin-top:.45rem">当前进度：${esc(job.activity)}</div>`:''}</div>
+      <div><h1>平台雷达</h1><div class="muted" style="font-size:.84rem">四组榜单默认两组同时采集，采完后由一次 Codex 分析生成报告。下方显示当前阶段和已用时间。</div>${PLATFORM_OFFLINE?'<div style="color:#a33;margin-top:.45rem">报告服务未连接。请启动 python -m orchestrator.server，页面会自动重连。</div>':''}</div>
       <div style="display:flex;align-items:center;gap:.7rem">
         <span class="muted" style="font-size:.78rem">${job?marketStatus(job):'暂无任务'}</span>
         <select aria-label="平台策略" ${busy?'disabled':''} onchange="selectedPlatformProfile=this.value;renderPlatform(true)" style="border:1px solid var(--line);background:#fff;padding:.5rem .65rem;border-radius:4px">
@@ -517,6 +554,7 @@ function renderPlatform(force=false){
         <button class="primary" ${busy?'disabled':''} onclick="generatePlatform()">${PLATFORM_OFFLINE ? '服务未连接' : busy ? '生成中...' : '生成平台报告'}</button>
       </div>
     </div>
+    ${renderPlatformRun(job)}
     <div class="market-grid">
       <div class="market-list">
         <h2 style="padding:0 1rem">平台报告</h2>
@@ -531,6 +569,8 @@ function renderPlatform(force=false){
   const body=document.querySelector('#platform-scan .market-body');
   if(list) list.scrollTop=listScroll;
   if(body) body.scrollTop=bodyScroll;
+  const details=document.querySelector('#platform-scan .radar-run details');
+  if(details) details.open=detailsOpen;
   PLATFORM_RENDER_KEY=key;
   renderCodexStatus();
 }

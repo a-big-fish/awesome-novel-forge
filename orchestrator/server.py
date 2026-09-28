@@ -9,7 +9,6 @@ import pathlib
 import re
 import sqlite3
 import threading
-import time
 import urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
@@ -176,6 +175,9 @@ def ensure_market_job_columns(con):
         con.execute("ALTER TABLE market_jobs ADD COLUMN pid INTEGER")
     if "events_json" not in columns:
         con.execute("ALTER TABLE market_jobs ADD COLUMN events_json TEXT DEFAULT '[]'")
+    if "phase" not in columns:
+        con.execute("ALTER TABLE market_jobs ADD COLUMN phase TEXT DEFAULT 'queued'")
+    con.execute("UPDATE market_jobs SET phase=status WHERE phase='queued' AND status IN ('done', 'failed')")
     if "profile" not in columns:
         con.execute("ALTER TABLE market_jobs ADD COLUMN profile TEXT DEFAULT 'fanqie-long'")
     if "user_log_path" not in columns:
@@ -225,7 +227,7 @@ def recover_interrupted_market_jobs():
         )
         for job in interrupted:
             con.execute(
-                """UPDATE market_jobs SET status='failed', error=?, activity=?,
+                """UPDATE market_jobs SET status='failed', phase='failed', error=?, activity=?,
                    updated_at=?, finished_at=? WHERE id=?""",
                 (message, f"失败：{message}", state.now(), state.now(), job["id"]),
             )
@@ -297,8 +299,10 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None):
     _write_run_metadata(metadata_path, run_metadata)
     job_events = []
 
-    def on_event(activity, source="orchestrator", raw=None):
+    def on_event(activity, source="orchestrator", raw=None, phase=None):
         event = {"ts": state.now(), "source": source, "text": str(activity)[:500]}
+        if phase:
+            event["phase"] = phase
         if raw:
             event["raw"] = str(raw)[:1000]
         job_events.append(event)
@@ -307,8 +311,8 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None):
         try:
             ensure_market_job_columns(con)
             con.execute(
-                "UPDATE market_jobs SET activity=?, log_path=?, events_json=?, updated_at=? WHERE id=?",
-                (event["text"], str(log_path), json.dumps(job_events[-50:], ensure_ascii=False), state.now(), job_id),
+                "UPDATE market_jobs SET activity=?, phase=COALESCE(?, phase), log_path=?, events_json=?, updated_at=? WHERE id=?",
+                (event["text"], phase, str(log_path), json.dumps(job_events[-50:], ensure_ascii=False), state.now(), job_id),
             )
             con.commit()
         finally:
@@ -322,9 +326,10 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None):
             initial_activity = "启动平台榜单事实采集" if is_platform else "启动原始市场风向调研"
             con.execute(
                 """UPDATE market_jobs
-                   SET status='running', activity=?, log_path=?, full_log_dir=?, profile=?, module=?, events_json=?, updated_at=?
+                   SET status='running', phase=?, activity=?, log_path=?, full_log_dir=?, profile=?, module=?, events_json=?, updated_at=?
                    WHERE id=?""",
                 (
+                    "collect" if is_platform else "analyze",
                     initial_activity,
                     str(log_path),
                     str(run_dir),
@@ -339,18 +344,22 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None):
         finally:
             con.close()
 
-        started_monotonic = time.monotonic()
-        last_event_at = [time.monotonic()]
         stop_heartbeat = threading.Event()
 
         def event_touch(*args, **kwargs):
-            last_event_at[0] = time.monotonic()
             return on_event(*args, **kwargs)
 
         def emit_heartbeat():
             while not stop_heartbeat.wait(10):
-                if last_event_at[0] < time.monotonic() - 5:
-                    event_touch(f"运行中 {int(time.monotonic() - started_monotonic)} 秒；等待新事件")
+                con = state.connect(DB)
+                try:
+                    con.execute(
+                        "UPDATE market_jobs SET updated_at=? WHERE id=? AND status='running'",
+                        (state.now(), job_id),
+                    )
+                    con.commit()
+                finally:
+                    con.close()
 
         heartbeat = threading.Thread(
             target=emit_heartbeat,
@@ -399,7 +408,7 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None):
             ensure_market_job_columns(con)
             con.execute(
                 """UPDATE market_jobs
-                   SET status='done', report_path=?, session_id=?, tokens=?,
+                   SET status='done', phase='done', report_path=?, session_id=?, tokens=?,
                        activity=?, log_path=?, user_log_path=?, full_log_dir=?,
                        events_json=?, updated_at=?, finished_at=?
                    WHERE id=?""",
@@ -439,7 +448,7 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None):
             ensure_market_job_columns(con)
             con.execute(
                 """UPDATE market_jobs
-                   SET status='failed', error=?, activity=?, log_path=?, events_json=?, updated_at=?, finished_at=?
+                   SET status='failed', phase='failed', error=?, activity=?, log_path=?, events_json=?, updated_at=?, finished_at=?
                    WHERE id=?""",
                 (
                     str(exc),

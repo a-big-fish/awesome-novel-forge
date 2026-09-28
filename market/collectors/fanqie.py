@@ -6,8 +6,10 @@ import os
 import pathlib
 import re
 import subprocess
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
+from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -180,11 +182,55 @@ def _rank_books(state: dict, top: int) -> list[dict]:
     return out
 
 
-def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], stderr_lines: list[str], on_event=None) -> list[str]:
+def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], stderr_lines: list[str], on_event=None,
+                    *, rank_workers=None, detail_workers=None) -> list[str]:
     channels, types, top = _collector_args(profile)
+    tasks = [(channel, rank_type) for channel in channels for rank_type in types]
+    if rank_workers is None:
+        rank_workers = max(1, min(int(os.environ.get("MARKET_RANK_WORKERS", "2")), 4))
+    if detail_workers is None:
+        detail_workers = max(1, min(int(os.environ.get("MARKET_DETAIL_WORKERS", "6")), 12))
+    if rank_workers > 1 and len(tasks) > 1:
+        concurrency = min(rank_workers, len(tasks))
+        event_lock = threading.Lock()
+        results = [None] * len(tasks)
+
+        def emit(*args, **kwargs):
+            if on_event:
+                with event_lock:
+                    on_event(*args, **kwargs)
+
+        with ThreadPoolExecutor(max_workers=concurrency) as pool:
+            futures = {}
+            for index, (channel, rank_type) in enumerate(tasks):
+                single = SimpleNamespace(collector_args=("--channel", channel, "--type", rank_type, "--top", str(top)))
+                out, err = [], []
+                future = pool.submit(
+                    _native_collect, single, raw_dir, out, err, emit,
+                    rank_workers=1, detail_workers=max(1, detail_workers // concurrency),
+                )
+                futures[future] = (index, out, err)
+            completed = 0
+            for future in as_completed(futures):
+                index, out, err = futures[future]
+                try:
+                    files = future.result()
+                except Exception as exc:
+                    files = []
+                    err.append(f"[fanqie] 并行榜单采集失败: {exc}")
+                results[index] = (files, out, err)
+                completed += 1
+                emit(f"已完成 {completed}/{len(tasks)} 组榜单；继续采集其余榜单")
+        fact_files = []
+        for files, out, err in results:
+            fact_files.extend(files)
+            stdout_lines.extend(out)
+            stderr_lines.extend(err)
+        return fact_files
+
     fact_files: list[str] = []
     detail_cache: dict[str, dict] = {}
-    workers = max(1, min(int(os.environ.get("MARKET_DETAIL_WORKERS", "6")), 12))
+    workers = detail_workers
 
     for channel in channels:
         gender = "男频" if channel == "1" else "女频"

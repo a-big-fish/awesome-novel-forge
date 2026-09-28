@@ -3,6 +3,7 @@ import os
 import json
 import pathlib
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -51,6 +52,34 @@ class MarketTests(unittest.TestCase):
                 result = collect_fanqie_facts(profile, pathlib.Path(td) / "work", pathlib.Path(td) / "logs", on_event=events.append)
         self.assertEqual(result["status"], "ok")
         self.assertTrue(any("1/1：西方奇幻" in event for event in events))
+
+    def test_two_rank_groups_collect_concurrently(self):
+        active = 0
+        peak = 0
+        lock = threading.Lock()
+
+        def fake_fetch(url, timeout=25):
+            nonlocal active, peak
+            if "/page/" in url:
+                return '<script>{"bookName":"测试作品","author":"测试作者"}</script>'
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            time.sleep(0.03)
+            with lock:
+                active -= 1
+            book_id = "102" if "1_2_" in url else "101"
+            state = {"rank": {"rankCategoryTypeList": {"male": [{"id": "1141", "name": "西方奇幻"}]}, "book_list": [{"bookId": book_id}]}}
+            return "<script>window.__INITIAL_STATE__=" + json.dumps(state) + ";</script>"
+
+        profile = SimpleNamespace(key="fanqie-long", display_name="番茄长篇", collector_script=FANQIE_LONG.collector_script,
+                                  collector_args=("--channel", "1", "--type", "all", "--top", "1"))
+        with tempfile.TemporaryDirectory() as td:
+            with patch.dict(os.environ, {"MARKET_RANK_WORKERS": "2"}), patch("market.collectors.fanqie._fetch_text", side_effect=fake_fetch):
+                result = collect_fanqie_facts(profile, pathlib.Path(td) / "work", pathlib.Path(td) / "logs")
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(len(result["fact_files"]), 2)
+        self.assertGreaterEqual(peak, 2)
 
     def test_mock_runner_writes_valid_report(self):
         with tempfile.TemporaryDirectory() as td:
@@ -172,6 +201,7 @@ class MarketTests(unittest.TestCase):
                         break
                     time.sleep(0.02)
                 self.assertEqual(job["status"], "done")
+                self.assertEqual(job["phase"], "done")
                 self.assertTrue(pathlib.Path(job["report_path"]).exists())
                 self.assertTrue(pathlib.Path(job["user_log_path"]).exists())
                 full_log_dir = pathlib.Path(job["full_log_dir"])

@@ -242,6 +242,8 @@ class MarketRunner(BaseMarketRunner):
 
         model_config = require_model_config()
         collection = collect_fanqie_facts(profile, work_dir, log_path.parent, on_event)
+        if on_event:
+            on_event("榜单采集完成，正在准备报告分析", phase="analyze")
         prompt = build_task_prompt(
             self.prompt_path, date_text, staged_report, work_dir, profile.key, collection
         )
@@ -385,6 +387,8 @@ class MarketRunner(BaseMarketRunner):
                 if not staged_report.exists():
                     raise RuntimeError("Codex 未写出目标报告文件")
 
+                if on_event:
+                    on_event("分析完成，正在校验并发布报告", phase="publish")
                 publish_report(staged_report, report_path, profile.key)
                 if on_event and not use_local_codex:
                     on_event(f"模型 {model_name} 执行成功")
