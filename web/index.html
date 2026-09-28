@@ -354,7 +354,7 @@ async function loadModelConfig(){
 }
 
 let MARKET=[], MARKET_JOBS=[], selectedMarket=null, MARKET_LOADING=false, MARKET_RENDER_KEY='';
-let PLATFORM=[], PLATFORM_JOBS=[], PLATFORM_PROFILES=[], selectedPlatform=null, selectedPlatformProfile='fanqie-long', PLATFORM_LOADING=false, PLATFORM_RENDER_KEY='';
+let PLATFORM=[], PLATFORM_JOBS=[], PLATFORM_PROFILES=[], selectedPlatform=null, selectedPlatformProfile='fanqie-long', PLATFORM_LOADING=false, PLATFORM_OFFLINE=false, PLATFORM_RENDER_KEY='';
 
 function inlineMarkdown(s){
   return esc(s).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>');
@@ -399,6 +399,11 @@ function activeJob(jobs){return jobs.find(j=>j.status==='queued'||j.status==='ru
 
 function renderCodexStatus(){
   const el=$('#codex-status'); if(!el) return;
+  if(PLATFORM_OFFLINE){
+    el.className='codex-status failed';
+    el.innerHTML='<span class="dot"></span><span>报告服务未连接 · 请启动 python -m orchestrator.server</span>';
+    return;
+  }
   const activeMarket=activeJob(MARKET_JOBS), activePlatform=activeJob(PLATFORM_JOBS);
   const active=activeMarket||activePlatform;
   const fallback=[latestJob(MARKET_JOBS),latestJob(PLATFORM_JOBS)].filter(Boolean).sort((a,b)=>(b.id||0)-(a.id||0))[0];
@@ -410,7 +415,7 @@ function renderCodexStatus(){
   const meta=job?.log_path?String(job.log_path).split(/[\\/]/).pop():'';
   const events=(job?.events||[]).slice(0,5);
   el.className=`codex-status ${state}`;
-  el.innerHTML=`<span class="dot"></span><span>Codex CLI · ${moduleName}</span>
+  el.innerHTML=`<span class="dot"></span><span>任务进度 · ${moduleName}</span>
     <div class="main">
       <span class="activity" title="${esc(activity)}">${esc(activity)}</span>
       <span class="meta">${esc(label)}${meta?` · ${esc(meta)}`:''}</span>
@@ -472,6 +477,8 @@ async function generateMarket(){
     const data=await res.json();
     if(!res.ok){alert(data.error||'生成任务创建失败');return}
     selectedMarket=null; await loadMarket();
+  } catch(err) {
+    alert(`无法连接报告服务：${err.message||err}。请确认已启动 python -m orchestrator.server`);
   } finally {
     MARKET_LOADING=false; renderMarket();
   }
@@ -484,6 +491,8 @@ function platformRenderKey(){
     selected:selectedPlatform,
     profile:selectedPlatformProfile,
     status:PLATFORM_JOBS[0]?.status,
+    activity:PLATFORM_JOBS[0]?.activity,
+    offline:PLATFORM_OFFLINE,
     busy:PLATFORM_LOADING
   });
 }
@@ -493,19 +502,19 @@ function renderPlatform(force=false){
   if(!force && PLATFORM_RENDER_KEY===key){ renderCodexStatus(); return; }
   const report=PLATFORM.find(r=>r.id===selectedPlatform)||PLATFORM[0];
   const job=PLATFORM_JOBS[0];
-  const busy=PLATFORM_LOADING||PLATFORM_JOBS.some(j=>j.status==='queued'||j.status==='running')||MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running');
+  const busy=PLATFORM_OFFLINE||PLATFORM_LOADING||PLATFORM_JOBS.some(j=>j.status==='queued'||j.status==='running')||MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running');
   const listScroll=document.querySelector('#platform-scan .market-list')?.scrollTop||0;
   const bodyScroll=document.querySelector('#platform-scan .market-body')?.scrollTop||0;
   $('#platform-scan').innerHTML=`
     <div class="kicker">platform radar</div>
     <div style="display:flex;justify-content:space-between;align-items:end;gap:1rem">
-      <div><h1>平台雷达</h1><div class="muted" style="font-size:.84rem">这里承载借鉴的各平台扫榜策略。目前包含番茄长篇、番茄短篇；以后新增起点、晋江、七猫等策略也统一放在这里。</div></div>
+      <div><h1>平台雷达</h1><div class="muted" style="font-size:.84rem">目前包含番茄长篇、番茄短篇。生成时先在服务内采集榜单和作品详情，完成后才启动 Codex；采集进度会显示在下方。</div>${PLATFORM_OFFLINE?'<div style="color:#a33;margin-top:.45rem">报告服务未连接。请启动 python -m orchestrator.server，页面会自动重连。</div>':job?.activity?`<div class="muted" style="font-size:.84rem;margin-top:.45rem">当前进度：${esc(job.activity)}</div>`:''}</div>
       <div style="display:flex;align-items:center;gap:.7rem">
         <span class="muted" style="font-size:.78rem">${job?marketStatus(job):'暂无任务'}</span>
         <select aria-label="平台策略" ${busy?'disabled':''} onchange="selectedPlatformProfile=this.value;renderPlatform(true)" style="border:1px solid var(--line);background:#fff;padding:.5rem .65rem;border-radius:4px">
           ${PLATFORM_PROFILES.map(p=>`<option value="${esc(p.key)}" ${p.key===selectedPlatformProfile?'selected':''}>${esc(p.name)}</option>`).join('')}
         </select>
-        <button class="primary" ${busy?'disabled':''} onclick="generatePlatform()">${busy ? '生成中...' : '生成平台报告'}</button>
+        <button class="primary" ${busy?'disabled':''} onclick="generatePlatform()">${PLATFORM_OFFLINE ? '服务未连接' : busy ? '生成中...' : '生成平台报告'}</button>
       </div>
     </div>
     <div class="market-grid">
@@ -536,6 +545,8 @@ async function generatePlatform(){
     const data=await res.json();
     if(!res.ok){alert(data.error||'平台报告任务创建失败');return}
     selectedPlatform=null; await loadPlatform();
+  } catch(err) {
+    alert(`无法连接报告服务：${err.message||err}。请确认已启动 python -m orchestrator.server`);
   } finally {
     PLATFORM_LOADING=false; renderPlatform();
   }
@@ -557,7 +568,11 @@ async function loadMarket(){
   const res=await fetch('/api/market');const data=await res.json();MARKET=data.reports||[];MARKET_JOBS=data.jobs||[];renderMarket();renderCodexStatus();
 }
 async function loadPlatform(){
-  const res=await fetch('/api/platform-scan');const data=await res.json();PLATFORM=data.reports||[];PLATFORM_JOBS=data.jobs||[];PLATFORM_PROFILES=data.profiles||[];renderPlatform();renderCodexStatus();
+  try{
+    const res=await fetch('/api/platform-scan');if(!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data=await res.json();PLATFORM=data.reports||[];PLATFORM_JOBS=data.jobs||[];PLATFORM_PROFILES=data.profiles||[];PLATFORM_OFFLINE=false;
+  }catch(err){PLATFORM_OFFLINE=true}
+  renderPlatform();renderCodexStatus();
 }
 async function load(){
   const res=await fetch('/api/state');DATA=await res.json();render();

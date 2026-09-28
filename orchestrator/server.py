@@ -212,6 +212,38 @@ def market_jobs(module="market"):
         con.close()
 
 
+def recover_interrupted_market_jobs():
+    """服务重新启动后结束上一进程遗留的排队/运行任务。"""
+    message = "服务进程已中断，任务未完成；请重新生成报告"
+    con = state.connect(DB)
+    state.init_db(con)
+    try:
+        ensure_market_job_columns(con)
+        interrupted = rows(
+            con,
+            "SELECT id, full_log_dir FROM market_jobs WHERE status IN ('queued', 'running')",
+        )
+        for job in interrupted:
+            con.execute(
+                """UPDATE market_jobs SET status='failed', error=?, activity=?,
+                   updated_at=?, finished_at=? WHERE id=?""",
+                (message, f"失败：{message}", state.now(), state.now(), job["id"]),
+            )
+            if job["full_log_dir"]:
+                metadata_path = pathlib.Path(job["full_log_dir"]) / "run.json"
+                if metadata_path.exists():
+                    try:
+                        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                        metadata.update({"status": "failed", "error": message, "finished_at": datetime.datetime.now().astimezone().isoformat()})
+                        _write_run_metadata(metadata_path, metadata)
+                    except (OSError, ValueError):
+                        pass
+        con.commit()
+        return len(interrupted)
+    finally:
+        con.close()
+
+
 def _write_run_metadata(path, payload):
     path = pathlib.Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -584,6 +616,9 @@ def main():
     if not DB.exists():
         reset_demo()
     server = ThreadingHTTPServer(("127.0.0.1", 8642), Handler)
+    recovered = recover_interrupted_market_jobs()
+    if recovered:
+        print(f"已将 {recovered} 个上次中断的报告任务标记为失败，可重新生成")
     print("笔阵 UI:http://127.0.0.1:8642  (Ctrl+C 退出)")
     server.serve_forever()
 

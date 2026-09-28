@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 import os
+import json
 import pathlib
 import tempfile
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import orchestrator.server as server
 from worker.market_runner import (
@@ -20,6 +22,36 @@ from market.profiles import FANQIE_LONG, FANQIE_SHORT, get_profile
 
 
 class MarketTests(unittest.TestCase):
+    def test_recover_interrupted_job_allows_new_job(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = pathlib.Path(td) / "market.db"
+            old_db = server.DB
+            server.DB = db
+            try:
+                con = server.state.connect(db)
+                server.state.init_db(con)
+                con.execute("INSERT INTO market_jobs(status, module, profile) VALUES('running', 'platform', 'fanqie-long')")
+                con.commit()
+                con.close()
+                self.assertEqual(server.recover_interrupted_market_jobs(), 1)
+                job = server.market_jobs("platform")[0]
+                self.assertEqual(job["status"], "failed")
+                self.assertIn("服务进程已中断", job["error"])
+            finally:
+                server.DB = old_db
+
+    def test_native_collector_reports_category_progress(self):
+        state = {"rank": {"rankCategoryTypeList": {"male": [{"id": "1141", "name": "西方奇幻"}]}, "book_list": [{"bookId": "123", "read_count": "100"}]}}
+        page = "<script>window.__INITIAL_STATE__=" + json.dumps(state) + ";</script>"
+        detail = '<script>{"bookName":"测试作品","author":"测试作者"}</script>'
+        events = []
+        with tempfile.TemporaryDirectory() as td:
+            profile = SimpleNamespace(key="fanqie-long", display_name="番茄长篇", collector_script=FANQIE_LONG.collector_script, collector_args=("--channel", "1", "--type", "2", "--top", "1"))
+            with patch("market.collectors.fanqie._fetch_text", side_effect=lambda url, timeout=25: detail if "/page/" in url else page):
+                result = collect_fanqie_facts(profile, pathlib.Path(td) / "work", pathlib.Path(td) / "logs", on_event=events.append)
+        self.assertEqual(result["status"], "ok")
+        self.assertTrue(any("1/1：西方奇幻" in event for event in events))
+
     def test_mock_runner_writes_valid_report(self):
         with tempfile.TemporaryDirectory() as td:
             out_dir = pathlib.Path(td)

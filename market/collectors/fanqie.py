@@ -180,7 +180,7 @@ def _rank_books(state: dict, top: int) -> list[dict]:
     return out
 
 
-def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], stderr_lines: list[str]) -> list[str]:
+def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], stderr_lines: list[str], on_event=None) -> list[str]:
     channels, types, top = _collector_args(profile)
     fact_files: list[str] = []
     detail_cache: dict[str, dict] = {}
@@ -192,6 +192,8 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
         for rank_type in types:
             type_name = "阅读榜" if rank_type == "2" else "新书榜"
             stdout_lines.append(f"→ 采集 {gender}{type_name}（HTTP 直连，无 agent-browser 依赖）")
+            if on_event:
+                on_event(f"采集{gender}{type_name}：读取题材目录")
             try:
                 seed_url = f"https://fanqienovel.com/rank/{channel}_{rank_type}_{seed_cat}"
                 seed_state = _extract_initial_state(_fetch_text(seed_url))
@@ -215,6 +217,8 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
 
                 for index, category in enumerate(categories, start=1):
                     stdout_lines.append(f"  [{index}/{len(categories)}] {category['name']}")
+                    if on_event:
+                        on_event(f"采集{gender}{type_name} {index}/{len(categories)}：{category['name']}")
                     try:
                         url = f"https://fanqienovel.com/rank/{channel}_{rank_type}_{category['id']}"
                         state = _extract_initial_state(_fetch_text(url))
@@ -282,8 +286,12 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                 path.write_text("\n".join(lines), encoding="utf-8")
                 fact_files.append(str(path.resolve()))
                 stdout_lines.append(f"  ✓ 已保存: {path}")
+                if on_event:
+                    on_event(f"{gender}{type_name}采集完成：{total_books} 本，标题解析 {resolved_titles} 本")
             except Exception as exc:
                 stderr_lines.append(f"[fanqie] {gender}{type_name} 采集失败，跳过: {exc}")
+                if on_event:
+                    on_event(f"{gender}{type_name}采集失败：{str(exc)[:180]}", source="collector")
 
     return fact_files
 
@@ -339,7 +347,7 @@ def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=
             stderr_lines.append(completed.stderr or "")
             fact_files = sorted(str(path.resolve()) for path in raw_dir.glob("*.md"))
         else:
-            fact_files = _native_collect(profile, raw_dir, stdout_lines, stderr_lines)
+            fact_files = _native_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event)
             return_code = 0 if fact_files else 1
     except Exception as exc:
         error = str(exc)

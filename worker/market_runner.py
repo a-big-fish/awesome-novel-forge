@@ -274,7 +274,7 @@ class MarketRunner(BaseMarketRunner):
             active_stderr_path.parent.mkdir(parents=True, exist_ok=True)
 
             provider_args = [] if use_local_codex else model_provider_args(model_config, model_name)
-            permission_args = [] if use_local_codex else [
+            permission_args = ["--approve-for-me"] if use_local_codex else [
                 "--sandbox", "workspace-write",
                 "-c", "sandbox_workspace_write.network_access=true",
                 "-c", 'windows.sandbox="unelevated"',
