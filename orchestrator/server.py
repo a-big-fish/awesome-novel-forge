@@ -20,6 +20,7 @@ from worker.original_market_runner import MockOriginalMarketRunner, OriginalMark
 from market.model_config import fetch_available_models, public_model_config, reset_model_config, save_model_config
 from market.cancellation import JobCancelled, check_cancelled
 from market.resources import snapshot as resource_snapshot, assess as assess_resources
+from market.telemetry import ResourceRecorder
 from market.profiles import FANQIE_LONG, PROFILES, get_profile, profile_options
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -320,6 +321,19 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None,
     job_events = []
     board_progress = {}
     resource_failure = {"reason": None}
+    recorder = None
+
+    def finish_recording():
+        nonlocal recorder
+        if recorder is None:
+            return
+        try:
+            run_metadata["telemetry"] = recorder.stop(run_metadata.get("status", "failed"))
+            _write_run_metadata(metadata_path, run_metadata)
+        except OSError:
+            pass
+        finally:
+            recorder = None
 
     def on_event(activity, source="orchestrator", raw=None, phase=None, board=None, progress=None):
         event = {"ts": state.now(), "source": source, "text": str(activity)[:500]}
@@ -330,6 +344,11 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None,
         if board and isinstance(progress, dict):
             board_progress[board] = {**board_progress.get(board, {}), **progress}
         job_events.append(event)
+        if recorder is not None:
+            try:
+                recorder.event(phase=phase, board=board, progress=progress)
+            except (OSError, ValueError):
+                pass
         con = state.connect(DB)
         state.init_db(con)
         try:
@@ -376,6 +395,14 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None,
             con.commit()
         finally:
             con.close()
+
+        if is_platform:
+            try:
+                recorder = ResourceRecorder(run_dir, report_dir, job_id, rank_workers, collector_mode)
+                recorder.start()
+            except OSError as exc:
+                recorder = None
+                on_event(f"资源采样未启动：{exc}", source="telemetry")
 
         stop_heartbeat = threading.Event()
 
@@ -459,6 +486,7 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None,
             }
         )
         _write_run_metadata(metadata_path, run_metadata)
+        finish_recording()
 
         con = state.connect(DB)
         state.init_db(con)
@@ -510,6 +538,7 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None,
             }
         )
         _write_run_metadata(metadata_path, run_metadata)
+        finish_recording()
         con = state.connect(DB)
         state.init_db(con)
         try:
@@ -535,6 +564,7 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None,
         finally:
             con.close()
     finally:
+        finish_recording()
         with market_cancel_lock:
             market_cancel_events.pop(job_id, None)
 

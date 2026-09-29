@@ -253,6 +253,11 @@ class MarketTests(unittest.TestCase):
                 self.assertEqual(job["status"], "done")
                 self.assertEqual(job["collector_mode"], "headed")
                 self.assertEqual(job["board_progress"], {})
+                log_dir = pathlib.Path(job["full_log_dir"])
+                self.assertTrue((log_dir / "resource-samples.jsonl").exists())
+                summary = json.loads((log_dir / "resource-summary.json").read_text(encoding="utf-8"))
+                self.assertEqual(summary["rank_workers"], 2)
+                self.assertEqual(summary["status"], "done")
             finally:
                 server.DB, server.PLATFORM_REPORT_DIR = old_db, old_dir
 
