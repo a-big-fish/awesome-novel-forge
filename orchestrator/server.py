@@ -175,6 +175,8 @@ def ensure_market_job_columns(con):
         con.execute("ALTER TABLE market_jobs ADD COLUMN pid INTEGER")
     if "events_json" not in columns:
         con.execute("ALTER TABLE market_jobs ADD COLUMN events_json TEXT DEFAULT '[]'")
+    if "board_progress_json" not in columns:
+        con.execute("ALTER TABLE market_jobs ADD COLUMN board_progress_json TEXT DEFAULT '{}'")
     if "phase" not in columns:
         con.execute("ALTER TABLE market_jobs ADD COLUMN phase TEXT DEFAULT 'queued'")
     con.execute("UPDATE market_jobs SET phase=status WHERE phase='queued' AND status IN ('done', 'failed')")
@@ -209,6 +211,10 @@ def market_jobs(module="market"):
             except Exception:
                 events = []
             job["events"] = events[-8:][::-1]
+            try:
+                job["board_progress"] = json.loads(job.pop("board_progress_json") or "{}")
+            except Exception:
+                job["board_progress"] = {}
         return jobs
     finally:
         con.close()
@@ -298,21 +304,25 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None):
     }
     _write_run_metadata(metadata_path, run_metadata)
     job_events = []
+    board_progress = {}
 
-    def on_event(activity, source="orchestrator", raw=None, phase=None):
+    def on_event(activity, source="orchestrator", raw=None, phase=None, board=None, progress=None):
         event = {"ts": state.now(), "source": source, "text": str(activity)[:500]}
         if phase:
             event["phase"] = phase
         if raw:
             event["raw"] = str(raw)[:1000]
+        if board and isinstance(progress, dict):
+            board_progress[board] = {**board_progress.get(board, {}), **progress}
         job_events.append(event)
         con = state.connect(DB)
         state.init_db(con)
         try:
             ensure_market_job_columns(con)
             con.execute(
-                "UPDATE market_jobs SET activity=?, phase=COALESCE(?, phase), log_path=?, events_json=?, updated_at=? WHERE id=?",
-                (event["text"], phase, str(log_path), json.dumps(job_events[-50:], ensure_ascii=False), state.now(), job_id),
+                "UPDATE market_jobs SET activity=?, phase=COALESCE(?, phase), log_path=?, events_json=?, board_progress_json=?, updated_at=? WHERE id=?",
+                (event["text"], phase, str(log_path), json.dumps(job_events[-50:], ensure_ascii=False),
+                 json.dumps(board_progress, ensure_ascii=False), state.now(), job_id),
             )
             con.commit()
         finally:

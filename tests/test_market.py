@@ -46,12 +46,17 @@ class MarketTests(unittest.TestCase):
         page = "<script>window.__INITIAL_STATE__=" + json.dumps(state) + ";</script>"
         detail = '<script>{"bookName":"测试作品","author":"测试作者"}</script>'
         events = []
+        boards = []
         with tempfile.TemporaryDirectory() as td:
             profile = SimpleNamespace(key="fanqie-long", display_name="番茄长篇", collector_script=FANQIE_LONG.collector_script, collector_args=("--channel", "1", "--type", "2", "--top", "1"))
             with patch("market.collectors.fanqie._fetch_text", side_effect=lambda url, timeout=25: detail if "/page/" in url else page):
-                result = collect_fanqie_facts(profile, pathlib.Path(td) / "work", pathlib.Path(td) / "logs", on_event=events.append)
+                result = collect_fanqie_facts(profile, pathlib.Path(td) / "work", pathlib.Path(td) / "logs", on_event=events.append,
+                                               on_progress=lambda key, value: boards.append((key, value)))
         self.assertEqual(result["status"], "ok")
         self.assertTrue(any("1/1：西方奇幻" in event for event in events))
+        self.assertEqual(boards[-1][0], "male-read")
+        self.assertEqual(boards[-1][1]["status"], "done")
+        self.assertEqual(boards[-2][1]["categories_done"], 1)
 
     def test_two_rank_groups_collect_concurrently(self):
         active = 0

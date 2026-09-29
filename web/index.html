@@ -101,6 +101,16 @@ textarea{width:100%;min-height:68px;border:1px solid var(--line);border-radius:5
 .radar-run-activity{font-size:.84rem;overflow-wrap:anywhere}
 .radar-run details{margin-top:.65rem;color:var(--muted);font-size:.78rem}
 .radar-run summary{cursor:pointer}.radar-run li{margin:.25rem 0 0 1.2rem}
+.radar-boards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.7rem;margin-top:.8rem}
+.radar-board{min-width:0;padding:.8rem .9rem;background:var(--paper);border:1px solid var(--line);border-radius:5px}
+.radar-board-top{display:flex;justify-content:space-between;gap:.4rem;align-items:center}
+.radar-board-top strong{font-size:.85rem}.radar-board-top span{font-size:.74rem;color:var(--muted)}
+.radar-board.running{border-color:var(--amber)}.radar-board.done{border-color:var(--green)}.radar-board.failed{border-color:var(--red)}
+.radar-board-meter{height:4px;margin:.7rem 0;background:var(--line);border-radius:2px;overflow:hidden}
+.radar-board-meter span{display:block;height:100%;background:var(--amber)}
+.radar-board.done .radar-board-meter span{background:var(--green)}
+.radar-board.failed .radar-board-meter span{background:var(--red)}
+.radar-board-detail{font-size:.76rem;color:var(--muted);line-height:1.55;overflow-wrap:anywhere}
 .market-body h1,.market-body h2,.market-body h3{font-size:1.1rem;margin:1.2rem 0 .6rem}
 .market-body h1:first-child{margin-top:0}
 .market-body p,.market-body li{font-size:.9rem;color:var(--ink)}
@@ -126,6 +136,8 @@ textarea{width:100%;min-height:68px;border:1px solid var(--line);border-radius:5
 .codex-status .activity{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .codex-status .meta{flex:0 0 auto;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
 @media(max-width:900px){.grid,.review,.settings-shell{grid-template-columns:1fr}.settings-note{min-height:230px}.market-grid{grid-template-columns:1fr}.market-list,.market-body{max-height:none}.codex-status{padding:.55rem 1rem}.codex-status .meta{display:none}}
+@media(max-width:1100px){.radar-boards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.radar-boards{grid-template-columns:1fr}}
 
 </style>
 </head>
@@ -501,6 +513,25 @@ function jobElapsed(job){
   const seconds=Math.max(0,Math.floor((ended-started)/1000));
   return `${Math.floor(seconds/60)}分${String(seconds%60).padStart(2,'0')}秒`;
 }
+function boardElapsed(board){
+  if(!board?.started_at) return '—';
+  return jobElapsed({created_at:board.started_at,finished_at:board.finished_at});
+}
+function renderRadarBoards(job){
+  const definitions=[['male-read','男频阅读榜'],['male-new','男频新书榜'],['female-read','女频阅读榜'],['female-new','女频新书榜']];
+  const progress=job?.board_progress||{};
+  return `<div class="radar-boards">${definitions.map(([key,label])=>{
+    const board=progress[key]||{};
+    const status=board.status||'queued';
+    const statusText={queued:'待采集',running:'采集中',done:'已完成',failed:'采集失败'}[status]||status;
+    const done=Number(board.categories_done||0),total=Number(board.categories_total||0);
+    const width=total?Math.min(100,Math.round(done/total*100)):0;
+    const category=board.current_category||'等待开始';
+    return `<div class="radar-board ${esc(status)}"><div class="radar-board-top"><strong>${label}</strong><span>${esc(statusText)}</span></div>
+      <div class="radar-board-meter" role="progressbar" aria-label="${label}题材进度" aria-valuenow="${done}" aria-valuemin="0" aria-valuemax="${Math.max(total,done,1)}"><span style="width:${width}%"></span></div>
+      <div class="radar-board-detail">题材 ${done}/${total||'待获取'} · 作品 ${Number(board.books||0)} · 标题 ${Number(board.titles||0)}<br>当前：${esc(category)}${board.error?`<br>错误：${esc(board.error)}`:''}<br>已用 <span class="radar-board-elapsed" data-board="${key}">${esc(boardElapsed(board))}</span></div></div>`;
+  }).join('')}</div>`;
+}
 function renderPlatformRun(job){
   if(!job) return '';
   const phases=['collect','analyze','publish'];
@@ -511,6 +542,7 @@ function renderPlatformRun(job){
   return `<div class="radar-run">
     <div class="radar-run-head"><strong>${esc(marketStatus(job))} · ${esc(PLATFORM_PROFILES.find(p=>p.key===job.profile)?.name||job.profile||'平台报告')}</strong><span>已用 <span class="radar-elapsed">${esc(jobElapsed(job))}</span></span></div>
     <div class="radar-run-steps">${steps}</div>
+    ${renderRadarBoards(job)}
     <div class="radar-run-activity" role="status" aria-live="polite">${esc(job.activity||'等待任务事件')}</div>
     ${events.length?`<details><summary>查看最近进度</summary><ul>${events.map(e=>`<li>${esc(time(e.ts))}　${esc(e.text)}</li>`).join('')}</ul></details>`:''}
   </div>`;
@@ -524,6 +556,7 @@ function platformRenderKey(){
     status:PLATFORM_JOBS[0]?.status,
     activity:PLATFORM_JOBS[0]?.activity,
     phase:PLATFORM_JOBS[0]?.phase,
+    boards:PLATFORM_JOBS[0]?.board_progress,
     offline:PLATFORM_OFFLINE,
     busy:PLATFORM_LOADING
   });
@@ -534,6 +567,9 @@ function renderPlatform(force=false){
   if(!force && PLATFORM_RENDER_KEY===key){
     const elapsed=document.querySelector('#platform-scan .radar-elapsed');
     if(elapsed) elapsed.textContent=jobElapsed(PLATFORM_JOBS[0]);
+    document.querySelectorAll('#platform-scan .radar-board-elapsed').forEach(node=>{
+      node.textContent=boardElapsed(PLATFORM_JOBS[0]?.board_progress?.[node.dataset.board]);
+    });
     renderCodexStatus(); return;
   }
   const report=PLATFORM.find(r=>r.id===selectedPlatform)||PLATFORM[0];

@@ -241,7 +241,13 @@ class MarketRunner(BaseMarketRunner):
         staged_report.unlink(missing_ok=True)
 
         model_config = require_model_config()
-        collection = collect_fanqie_facts(profile, work_dir, log_path.parent, on_event)
+        def board_progress(board, progress):
+            if on_event:
+                on_event(f"{board}：{progress.get('current_category', '更新进度')}",
+                         source="collector", board=board, progress=progress)
+
+        collection = collect_fanqie_facts(profile, work_dir, log_path.parent, on_event,
+                                          on_progress=board_progress)
         if on_event:
             on_event("榜单采集完成，正在准备报告分析", phase="analyze")
         prompt = build_task_prompt(

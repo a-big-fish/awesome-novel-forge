@@ -183,6 +183,7 @@ def _rank_books(state: dict, top: int) -> list[dict]:
 
 
 def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], stderr_lines: list[str], on_event=None,
+                    on_progress=None,
                     *, rank_workers=None, detail_workers=None) -> list[str]:
     channels, types, top = _collector_args(profile)
     tasks = [(channel, rank_type) for channel in channels for rank_type in types]
@@ -200,13 +201,18 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                 with event_lock:
                     on_event(*args, **kwargs)
 
+        def progress(*args, **kwargs):
+            if on_progress:
+                with event_lock:
+                    on_progress(*args, **kwargs)
+
         with ThreadPoolExecutor(max_workers=concurrency) as pool:
             futures = {}
             for index, (channel, rank_type) in enumerate(tasks):
                 single = SimpleNamespace(collector_args=("--channel", channel, "--type", rank_type, "--top", str(top)))
                 out, err = [], []
                 future = pool.submit(
-                    _native_collect, single, raw_dir, out, err, emit,
+                    _native_collect, single, raw_dir, out, err, emit, progress,
                     rank_workers=1, detail_workers=max(1, detail_workers // concurrency),
                 )
                 futures[future] = (index, out, err)
@@ -237,6 +243,11 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
         seed_cat = "1141" if channel == "1" else "1139"
         for rank_type in types:
             type_name = "阅读榜" if rank_type == "2" else "新书榜"
+            board_key = f"{'male' if channel == '1' else 'female'}-{'read' if rank_type == '2' else 'new'}"
+            if on_progress:
+                on_progress(board_key, {"status": "running", "categories_done": 0, "categories_total": 0,
+                                        "books": 0, "titles": 0, "current_category": "读取题材目录",
+                                        "started_at": datetime.now().astimezone().isoformat()})
             stdout_lines.append(f"→ 采集 {gender}{type_name}（HTTP 直连，无 agent-browser 依赖）")
             if on_event:
                 on_event(f"采集{gender}{type_name}：读取题材目录")
@@ -246,6 +257,8 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                 categories = _rank_categories(seed_state, channel)
                 if not categories:
                     categories = [{"id": seed_cat, "name": "入口题材"}]
+                if on_progress:
+                    on_progress(board_key, {"categories_total": len(categories)})
 
                 lines = [
                     f"# 番茄 · {gender}{type_name} · 全 {len(categories)} 题材",
@@ -260,11 +273,14 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                 ]
                 total_books = 0
                 resolved_titles = 0
+                category_errors = 0
 
                 for index, category in enumerate(categories, start=1):
                     stdout_lines.append(f"  [{index}/{len(categories)}] {category['name']}")
                     if on_event:
                         on_event(f"采集{gender}{type_name} {index}/{len(categories)}：{category['name']}")
+                    if on_progress:
+                        on_progress(board_key, {"current_category": category["name"]})
                     try:
                         url = f"https://fanqienovel.com/rank/{channel}_{rank_type}_{category['id']}"
                         state = _extract_initial_state(_fetch_text(url))
@@ -316,8 +332,12 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                             lines.append("")
                         lines.extend(["---", ""])
                     except Exception as exc:
+                        category_errors += 1
                         stderr_lines.append(f"[fanqie] {gender}{type_name}/{category['name']} 采集失败: {exc}")
                         lines.extend([f"## {category['name']} — 采集失败", "", f"- 错误：{exc}", "", "---", ""])
+                    if on_progress:
+                        on_progress(board_key, {"categories_done": index, "books": total_books,
+                                                "titles": resolved_titles, "errors": category_errors})
 
                 ratio = (resolved_titles / total_books) if total_books else 0
                 quality = "[OK]" if ratio >= 0.5 else ("[无数据]" if total_books == 0 else "[标题解析异常]")
@@ -332,17 +352,25 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                 path.write_text("\n".join(lines), encoding="utf-8")
                 fact_files.append(str(path.resolve()))
                 stdout_lines.append(f"  ✓ 已保存: {path}")
+                if on_progress:
+                    on_progress(board_key, {"status": "done", "current_category": "采集完成",
+                                            "books": total_books, "titles": resolved_titles,
+                                            "finished_at": datetime.now().astimezone().isoformat()})
                 if on_event:
                     on_event(f"{gender}{type_name}采集完成：{total_books} 本，标题解析 {resolved_titles} 本")
             except Exception as exc:
                 stderr_lines.append(f"[fanqie] {gender}{type_name} 采集失败，跳过: {exc}")
+                if on_progress:
+                    on_progress(board_key, {"status": "failed", "current_category": "采集失败",
+                                            "error": str(exc)[:250],
+                                            "finished_at": datetime.now().astimezone().isoformat()})
                 if on_event:
                     on_event(f"{gender}{type_name}采集失败：{str(exc)[:180]}", source="collector")
 
     return fact_files
 
 
-def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=None):
+def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=None, on_progress=None):
     """采集番茄榜单与作品事实并写出机器可读清单。
 
     生产路径默认直接请求番茄官网 SSR HTML 与作品详情页，不再依赖全局
@@ -393,7 +421,7 @@ def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=
             stderr_lines.append(completed.stderr or "")
             fact_files = sorted(str(path.resolve()) for path in raw_dir.glob("*.md"))
         else:
-            fact_files = _native_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event)
+            fact_files = _native_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event, on_progress)
             return_code = 0 if fact_files else 1
     except Exception as exc:
         error = str(exc)
