@@ -18,6 +18,8 @@ from worker.engine import BatchEngine
 from worker.market_runner import MarketRunner, MockMarketRunner, user_log_path_for, write_user_log
 from worker.original_market_runner import MockOriginalMarketRunner, OriginalMarketRunner, TASK_CONTENT as ORIGINAL_MARKET_TASK
 from market.model_config import fetch_available_models, public_model_config, reset_model_config, save_model_config
+from market.cancellation import JobCancelled, check_cancelled
+from market.resources import snapshot as resource_snapshot, assess as assess_resources
 from market.profiles import FANQIE_LONG, PROFILES, get_profile, profile_options
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -29,6 +31,8 @@ PLATFORM_REPORT_DIR = pathlib.Path(os.environ.get("PLATFORM_REPORT_DIR", NOVELS_
 MARKET_PROMPT_FILE = pathlib.Path(os.environ.get("MARKET_PROMPT_FILE", ROOT / "prompt" / "_template" / "market_researcher.md"))
 PLATFORM_PROMPT_FILE = pathlib.Path(os.environ.get("PLATFORM_PROMPT_FILE", ROOT / "prompt" / "_template" / "platform_researcher.md"))
 market_lock = threading.Lock()
+market_cancel_lock = threading.Lock()
+market_cancel_events = {}
 
 
 def rows(con, sql, args=()):
@@ -179,6 +183,8 @@ def ensure_market_job_columns(con):
         con.execute("ALTER TABLE market_jobs ADD COLUMN board_progress_json TEXT DEFAULT '{}'")
     if "collector_mode" not in columns:
         con.execute("ALTER TABLE market_jobs ADD COLUMN collector_mode TEXT DEFAULT 'http'")
+    if "rank_workers" not in columns:
+        con.execute("ALTER TABLE market_jobs ADD COLUMN rank_workers INTEGER DEFAULT 2")
     if "phase" not in columns:
         con.execute("ALTER TABLE market_jobs ADD COLUMN phase TEXT DEFAULT 'queued'")
     con.execute("UPDATE market_jobs SET phase=status WHERE phase='queued' AND status IN ('done', 'failed')")
@@ -231,7 +237,7 @@ def recover_interrupted_market_jobs():
         ensure_market_job_columns(con)
         interrupted = rows(
             con,
-            "SELECT id, full_log_dir FROM market_jobs WHERE status IN ('queued', 'running')",
+            "SELECT id, full_log_dir FROM market_jobs WHERE status IN ('queued', 'running', 'cancelling')",
         )
         for job in interrupted:
             con.execute(
@@ -262,7 +268,8 @@ def _write_run_metadata(path, payload):
     temporary.replace(path)
 
 
-def _run_market_job(job_id, requested_date, module="market", profile_key=None, collector_mode="http"):
+def _run_market_job(job_id, requested_date, module="market", profile_key=None,
+                    collector_mode="http", rank_workers=2, cancel_event=None):
     is_platform = module == "platform"
     profile = get_profile(profile_key or FANQIE_LONG.key) if is_platform else None
     report_dir = PLATFORM_REPORT_DIR if is_platform else MARKET_REPORT_DIR
@@ -292,6 +299,8 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None, c
         "profile": profile_value,
         "module": module,
         "collector_mode": collector_mode,
+        "rank_workers": rank_workers,
+        "cancel_event": cancel_event,
         "task_content": task_content,
         "log_path": str(log_path),
         "stderr_path": str(stderr_path),
@@ -301,6 +310,7 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None, c
         "module": module,
         "profile": profile_value,
         "collector_mode": collector_mode,
+        "rank_workers": rank_workers,
         "report_period": requested_date,
         "task_content": task_content,
         "started_at": started_at.isoformat(),
@@ -309,6 +319,7 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None, c
     _write_run_metadata(metadata_path, run_metadata)
     job_events = []
     board_progress = {}
+    resource_failure = {"reason": None}
 
     def on_event(activity, source="orchestrator", raw=None, phase=None, board=None, progress=None):
         event = {"ts": state.now(), "source": source, "text": str(activity)[:500]}
@@ -325,7 +336,8 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None, c
             ensure_market_job_columns(con)
             con.execute(
                 "UPDATE market_jobs SET activity=?, phase=COALESCE(?, phase), log_path=?, events_json=?, board_progress_json=?, updated_at=? WHERE id=?",
-                (event["text"], phase, str(log_path), json.dumps(job_events[-50:], ensure_ascii=False),
+                ("正在终止任务…" if cancel_event is not None and cancel_event.is_set() else event["text"],
+                 phase, str(log_path), json.dumps(job_events[-50:], ensure_ascii=False),
                  json.dumps(board_progress, ensure_ascii=False), state.now(), job_id),
             )
             con.commit()
@@ -333,15 +345,20 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None, c
             con.close()
 
     try:
+        check_cancelled(cancel_event)
+        if is_platform and rank_workers == 4:
+            reasons = assess_resources(resource_snapshot(report_dir), rank_workers, collector_mode)
+            if reasons:
+                raise RuntimeError("四开启动前资源检查未通过：" + "；".join(reasons))
         con = state.connect(DB)
         state.init_db(con)
         try:
             ensure_market_job_columns(con)
             initial_activity = "启动平台榜单事实采集" if is_platform else "启动原始市场风向调研"
-            con.execute(
+            cursor = con.execute(
                 """UPDATE market_jobs
                    SET status='running', phase=?, activity=?, log_path=?, full_log_dir=?, profile=?, module=?, events_json=?, updated_at=?
-                   WHERE id=?""",
+                   WHERE id=? AND status='queued'""",
                 (
                     "collect" if is_platform else "analyze",
                     initial_activity,
@@ -354,6 +371,8 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None, c
                     job_id,
                 ),
             )
+            if cursor.rowcount != 1:
+                raise JobCancelled("用户已终止任务")
             con.commit()
         finally:
             con.close()
@@ -375,16 +394,41 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None, c
                 finally:
                     con.close()
 
+        def watch_resources():
+            consecutive = 0
+            while not stop_heartbeat.wait(30):
+                try:
+                    reasons = assess_resources(resource_snapshot(report_dir), rank_workers,
+                                               collector_mode, runtime=True)
+                except Exception as exc:
+                    on_event(f"资源监测暂不可用：{exc}", source="resource")
+                    continue
+                if cancel_event.is_set():
+                    return
+                if reasons:
+                    consecutive += 1
+                    on_event("资源压力提示：" + "；".join(reasons), source="resource")
+                    if consecutive >= 2:
+                        resource_failure["reason"] = "四开因持续资源压力而失败：" + "；".join(reasons)
+                        cancel_event.set()
+                        return
+                else:
+                    consecutive = 0
+
         heartbeat = threading.Thread(
             target=emit_heartbeat,
             daemon=True,
             name=f"{module}-heartbeat-{job_id}",
         )
         heartbeat.start()
+        if is_platform and rank_workers == 4:
+            threading.Thread(target=watch_resources, daemon=True,
+                             name=f"platform-resource-{job_id}").start()
         try:
             result = runner.run(job, event_touch)
         finally:
             stop_heartbeat.set()
+        check_cancelled(cancel_event)
 
         report_path = result.get("report_path", "")
         tokens = int(result.get("tokens", 0))
@@ -420,12 +464,12 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None, c
         state.init_db(con)
         try:
             ensure_market_job_columns(con)
-            con.execute(
+            cursor = con.execute(
                 """UPDATE market_jobs
                    SET status='done', phase='done', report_path=?, session_id=?, tokens=?,
                        activity=?, log_path=?, user_log_path=?, full_log_dir=?,
                        events_json=?, updated_at=?, finished_at=?
-                   WHERE id=?""",
+                   WHERE id=? AND status='running'""",
                 (
                     report_path,
                     session_id,
@@ -440,17 +484,27 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None, c
                     job_id,
                 ),
             )
+            if cursor.rowcount != 1:
+                raise JobCancelled("用户已终止任务")
             con.commit()
         finally:
             con.close()
     except Exception as exc:
+        cancelled = not resource_failure["reason"] and (isinstance(exc, JobCancelled) or (cancel_event is not None and cancel_event.is_set()))
+        final_status = "cancelled" if cancelled else "failed"
+        final_message = "任务已终止" if cancelled else resource_failure["reason"] or str(exc)
+        if cancelled:
+            board_progress = {
+                key: {**value, "status": "cancelled" if value.get("status") in {"queued", "running"} else value.get("status")}
+                for key, value in board_progress.items()
+            }
         finished_at = datetime.datetime.now().astimezone()
         run_metadata.update(
             {
-                "status": "failed",
+                "status": final_status,
                 "finished_at": finished_at.isoformat(),
                 "duration_seconds": max(0, int((finished_at - started_at).total_seconds())),
-                "error": str(exc),
+                "error": final_message,
                 "codex_log_path": str(log_path),
                 "stderr_path": str(stderr_path),
             }
@@ -462,13 +516,16 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None, c
             ensure_market_job_columns(con)
             con.execute(
                 """UPDATE market_jobs
-                   SET status='failed', phase='failed', error=?, activity=?, log_path=?, events_json=?, updated_at=?, finished_at=?
+                   SET status=?, phase=?, error=?, activity=?, log_path=?, events_json=?, board_progress_json=?, updated_at=?, finished_at=?
                    WHERE id=?""",
                 (
-                    str(exc),
-                    f"失败:{str(exc)[-300:]}",
+                    final_status,
+                    final_status,
+                    final_message,
+                    final_message if cancelled else f"失败:{str(exc)[-300:]}",
                     str(log_path),
                     json.dumps(job_events[-50:], ensure_ascii=False),
+                    json.dumps(board_progress, ensure_ascii=False),
                     state.now(),
                     state.now(),
                     job_id,
@@ -477,45 +534,88 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None, c
             con.commit()
         finally:
             con.close()
+    finally:
+        with market_cancel_lock:
+            market_cancel_events.pop(job_id, None)
 
 
-def create_market_job(requested_date=None, profile_key=None, module="market", collector_mode="http"):
+def create_market_job(requested_date=None, profile_key=None, module="market", collector_mode="http",
+                      rank_workers=2):
     if module not in {"market", "platform"}:
         raise ValueError(f"未知报告模块: {module}")
     if collector_mode not in {"http", "headed"} or (module != "platform" and collector_mode != "http"):
         raise ValueError(f"未知采集模式: {collector_mode}")
+    if type(rank_workers) is not int or rank_workers not in {1, 2, 4}:
+        raise ValueError("并行采集数必须为 1、2 或 4")
     profile = get_profile(profile_key or FANQIE_LONG.key) if module == "platform" else None
     date_text = requested_date or datetime.date.today().strftime("%Y-%m")
     if not re.fullmatch(r"\d{4}-\d{2}", date_text):
         raise ValueError("日期格式应为 YYYY-MM")
+    if module == "platform" and rank_workers == 4:
+        reasons = assess_resources(resource_snapshot(PLATFORM_REPORT_DIR), rank_workers, collector_mode)
+        if reasons:
+            raise RuntimeError("四开资源不足，任务未创建：" + "；".join(reasons))
 
     con = state.connect(DB)
     state.init_db(con)
     try:
         ensure_market_job_columns(con)
         running = con.execute(
-            "SELECT COUNT(*) n FROM market_jobs WHERE status IN ('queued','running')"
+            "SELECT COUNT(*) n FROM market_jobs WHERE status IN ('queued','running','cancelling')"
         ).fetchone()["n"]
         if running:
             raise RuntimeError("已有报告任务在运行")
         profile_value = profile.key if profile else "original-market"
         cur = con.execute(
-            "INSERT INTO market_jobs(status, profile, module, collector_mode) VALUES('queued', ?, ?, ?)",
-            (profile_value, module, collector_mode),
+            "INSERT INTO market_jobs(status, profile, module, collector_mode, rank_workers) VALUES('queued', ?, ?, ?, ?)",
+            (profile_value, module, collector_mode, rank_workers),
         )
         job_id = cur.lastrowid
         con.commit()
     finally:
         con.close()
 
+    cancel_event = threading.Event()
+    with market_cancel_lock:
+        market_cancel_events[job_id] = cancel_event
     thread = threading.Thread(
         target=_run_market_job,
-        args=(job_id, date_text, module, profile.key if profile else None, collector_mode),
+        args=(job_id, date_text, module, profile.key if profile else None, collector_mode,
+              rank_workers, cancel_event),
         daemon=True,
         name=f"{module}-job-{job_id}",
     )
     thread.start()
     return job_id
+
+
+def cancel_platform_job(job_id):
+    con = state.connect(DB)
+    state.init_db(con)
+    try:
+        ensure_market_job_columns(con)
+        job = con.execute("SELECT status, module FROM market_jobs WHERE id=?", (job_id,)).fetchone()
+        if not job or job["module"] != "platform":
+            raise ValueError("平台雷达任务不存在")
+        if job["status"] == "cancelling":
+            return "cancelling"
+        if job["status"] not in {"queued", "running"}:
+            raise ValueError("任务已经结束")
+        with market_cancel_lock:
+            cancel_event = market_cancel_events.get(job_id)
+            if cancel_event is None:
+                raise RuntimeError("任务进程不在当前服务中，无法终止")
+            cursor = con.execute(
+                "UPDATE market_jobs SET status='cancelling', activity='正在终止任务…', updated_at=? WHERE id=? AND status IN ('queued','running')",
+                (state.now(), job_id),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("任务已经结束")
+            con.commit()
+            cancel_event.set()
+        return "cancelling"
+    finally:
+        con.close()
 
 
 def reset_demo():
@@ -548,6 +648,18 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json({"reports": market_reports(), "jobs": market_jobs("market")})
         if path == "/api/platform-scan":
             return self.send_json({"reports": platform_reports(), "jobs": market_jobs("platform"), "profiles": profile_options()})
+        if path == "/api/platform-scan/resources":
+            try:
+                query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                workers = int(query.get("workers", ["4"])[0])
+                mode = query.get("mode", ["headed"])[0]
+                if workers not in {1, 2, 4} or mode not in {"http", "headed"}:
+                    raise ValueError("无效的资源检查参数")
+                data = resource_snapshot(PLATFORM_REPORT_DIR)
+                reasons = assess_resources(data, workers, mode)
+                return self.send_json({"snapshot": data, "ready": not reasons, "reasons": reasons})
+            except Exception as exc:
+                return self.send_json({"ready": False, "reasons": [str(exc)]}, 503)
         if path == "/api/model-config":
             try:
                 return self.send_json(public_model_config())
@@ -601,8 +713,17 @@ class Handler(SimpleHTTPRequestHandler):
                         payload.get("profile") or FANQIE_LONG.key,
                         module="platform",
                         collector_mode=payload.get("collector_mode") or "http",
+                        rank_workers=payload.get("rank_workers", 2),
                     )
                 return self.send_json({"ok": True, "job_id": job_id})
+            except Exception as exc:
+                return self.send_json({"error": str(exc)}, 400)
+        match = re.fullmatch(r"/api/platform-scan/(\d+)/cancel", path)
+        if match:
+            try:
+                with market_lock:
+                    status = cancel_platform_job(int(match.group(1)))
+                return self.send_json({"ok": True, "status": status})
             except Exception as exc:
                 return self.send_json({"error": str(exc)}, 400)
         if not path.startswith("/api/approvals/"):

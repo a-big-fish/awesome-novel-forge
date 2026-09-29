@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS chapters(
 -- 市场风向 Agent 的异步任务表
 CREATE TABLE IF NOT EXISTS market_jobs(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  status TEXT DEFAULT 'queued',      -- queued|running|done|failed
+  status TEXT DEFAULT 'queued',      -- queued|running|cancelling|cancelled|done|failed
   report_path TEXT,
   session_id TEXT, tokens INTEGER DEFAULT 0,
   error TEXT,
@@ -74,7 +74,8 @@ CREATE TABLE IF NOT EXISTS market_jobs(
   events_json TEXT DEFAULT '[]',
   board_progress_json TEXT DEFAULT '{}',
   collector_mode TEXT DEFAULT 'http',
-  phase TEXT DEFAULT 'queued',       -- queued|collect|analyze|publish|done|failed
+  rank_workers INTEGER DEFAULT 2,
+  phase TEXT DEFAULT 'queued',       -- queued|collect|analyze|publish|done|failed|cancelled
   profile TEXT DEFAULT 'fanqie-long',
   module TEXT DEFAULT 'market',        -- market|platform
   user_log_path TEXT,

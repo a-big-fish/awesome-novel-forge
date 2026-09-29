@@ -16,6 +16,8 @@ from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from market.cancellation import JobCancelled, check_cancelled, terminate_process_tree
+
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -187,7 +189,8 @@ def _rank_books(state: dict, top: int) -> list[dict]:
 
 def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], stderr_lines: list[str], on_event=None,
                     on_progress=None,
-                    *, rank_workers=None, detail_workers=None) -> list[str]:
+                    *, rank_workers=None, detail_workers=None, cancel_event=None) -> list[str]:
+    check_cancelled(cancel_event)
     channels, types, top = _collector_args(profile)
     tasks = [(channel, rank_type) for channel in channels for rank_type in types]
     if rank_workers is None:
@@ -216,7 +219,9 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                 out, err = [], []
                 future = pool.submit(
                     _native_collect, single, raw_dir, out, err, emit, progress,
-                    rank_workers=1, detail_workers=max(1, detail_workers // concurrency),
+                    rank_workers=1,
+                    detail_workers=max(1, detail_workers // concurrency + (index < detail_workers % concurrency)),
+                    cancel_event=cancel_event,
                 )
                 futures[future] = (index, out, err)
             completed = 0
@@ -224,6 +229,8 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                 index, out, err = futures[future]
                 try:
                     files = future.result()
+                except JobCancelled:
+                    raise
                 except Exception as exc:
                     files = []
                     err.append(f"[fanqie] 并行榜单采集失败: {exc}")
@@ -245,6 +252,7 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
         gender = "男频" if channel == "1" else "女频"
         seed_cat = "1141" if channel == "1" else "1139"
         for rank_type in types:
+            check_cancelled(cancel_event)
             type_name = "阅读榜" if rank_type == "2" else "新书榜"
             board_key = f"{'male' if channel == '1' else 'female'}-{'read' if rank_type == '2' else 'new'}"
             if on_progress:
@@ -279,6 +287,7 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                 category_errors = 0
 
                 for index, category in enumerate(categories, start=1):
+                    check_cancelled(cancel_event)
                     stdout_lines.append(f"  [{index}/{len(categories)}] {category['name']}")
                     if on_event:
                         on_event(f"采集{gender}{type_name} {index}/{len(categories)}：{category['name']}")
@@ -294,6 +303,7 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                             with ThreadPoolExecutor(max_workers=workers) as pool:
                                 futures = {pool.submit(_fetch_detail, book_id): book_id for book_id in missing_ids}
                                 for future in as_completed(futures):
+                                    check_cancelled(cancel_event)
                                     book_id = futures[future]
                                     try:
                                         detail_cache[book_id] = future.result()
@@ -335,6 +345,8 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                             lines.append("")
                         lines.extend(["---", ""])
                     except Exception as exc:
+                        if isinstance(exc, JobCancelled):
+                            raise
                         category_errors += 1
                         stderr_lines.append(f"[fanqie] {gender}{type_name}/{category['name']} 采集失败: {exc}")
                         lines.extend([f"## {category['name']} — 采集失败", "", f"- 错误：{exc}", "", "---", ""])
@@ -362,6 +374,8 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                 if on_event:
                     on_event(f"{gender}{type_name}采集完成：{total_books} 本，标题解析 {resolved_titles} 本")
             except Exception as exc:
+                if isinstance(exc, JobCancelled):
+                    raise
                 stderr_lines.append(f"[fanqie] {gender}{type_name} 采集失败，跳过: {exc}")
                 if on_progress:
                     on_progress(board_key, {"status": "failed", "current_category": "采集失败",
@@ -413,10 +427,13 @@ def _start_visible_chrome(port: int) -> subprocess.Popen:
     raise RuntimeError(f"前台 Chrome 未能在端口 {port} 启动")
 
 
-def _headed_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event=None, on_progress=None):
+def _headed_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event=None, on_progress=None,
+                    *, rank_workers=None, cancel_event=None):
+    check_cancelled(cancel_event)
     channels, types, top = _collector_args(profile)
     tasks = [(channel, rank_type) for channel in channels for rank_type in types]
-    concurrency = min(max(1, min(int(os.environ.get("MARKET_RANK_WORKERS", "2")), 2)), len(tasks))
+    workers = rank_workers if rank_workers is not None else int(os.environ.get("MARKET_RANK_WORKERS", "2"))
+    concurrency = min(max(1, min(workers, 4)), len(tasks))
     base_port = int(os.environ.get("MARKET_HEAD_CHROME_PORT", "9322"))
     _chrome_executable()
     for port in range(base_port, base_port + concurrency):
@@ -444,11 +461,13 @@ def _headed_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event=None,
                 on_progress(board, values)
 
     def run_lane(lane_index, lane_tasks):
+        check_cancelled(cancel_event)
         port = base_port + lane_index
         browser = _start_visible_chrome(port)
         results = []
         try:
             for channel, rank_type in lane_tasks:
+                check_cancelled(cancel_event)
                 gender = "男频" if channel == "1" else "女频"
                 type_name = "阅读榜" if rank_type == "2" else "新书榜"
                 board = f"{'male' if channel == '1' else 'female'}-{'read' if rank_type == '2' else 'new'}"
@@ -470,12 +489,22 @@ def _headed_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event=None,
 
                 error_thread = threading.Thread(target=read_errors, daemon=True)
                 error_thread.start()
+                stop_cancel_watch = threading.Event()
+
+                def watch_cancellation():
+                    while not stop_cancel_watch.wait(0.2):
+                        if cancel_event is not None and cancel_event.is_set():
+                            terminate_process_tree(process)
+                            return
+
+                cancel_thread = threading.Thread(target=watch_cancellation, daemon=True)
+                cancel_thread.start()
                 timeout = int(os.environ.get("MARKET_COLLECTOR_TIMEOUT", "1800"))
                 timed_out = threading.Event()
 
                 def expire():
                     timed_out.set()
-                    process.kill()
+                    terminate_process_tree(process)
 
                 timer = threading.Timer(timeout, expire)
                 timer.start()
@@ -498,7 +527,10 @@ def _headed_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event=None,
                     return_code = process.wait()
                 finally:
                     timer.cancel()
+                    stop_cancel_watch.set()
+                    cancel_thread.join(timeout=1)
                     error_thread.join(timeout=2)
+                check_cancelled(cancel_event)
                 stderr_lines.extend(errors)
                 files = list(session_dir.glob(f"番茄{gender}{type_name}_全题材_*.md"))
                 if return_code == 0 and files:
@@ -521,12 +553,13 @@ def _headed_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event=None,
         futures = [pool.submit(run_lane, index, lane) for index, lane in enumerate(lanes)]
         results = []
         for future in as_completed(futures):
+            check_cancelled(cancel_event)
             results.extend(future.result())
     return results
 
 
 def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=None, on_progress=None,
-                         collector_mode="http"):
+                         collector_mode="http", rank_workers=None, cancel_event=None):
     """采集番茄榜单与作品事实并写出机器可读清单。
 
     生产路径默认直接请求番茄官网 SSR HTML 与作品详情页，不再依赖全局
@@ -563,6 +596,7 @@ def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=
     ]
 
     try:
+        check_cancelled(cancel_event)
         if run_command is not None:
             completed = run_command(
                 command,
@@ -577,11 +611,17 @@ def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=
             stderr_lines.append(completed.stderr or "")
             fact_files = sorted(str(path.resolve()) for path in raw_dir.glob("*.md"))
         elif collector_mode == "headed":
-            fact_files = _headed_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event, on_progress)
+            fact_files = _headed_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event, on_progress,
+                                         rank_workers=rank_workers, cancel_event=cancel_event)
             return_code = 0 if fact_files else 1
         else:
-            fact_files = _native_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event, on_progress)
+            fact_files = _native_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event, on_progress,
+                                         rank_workers=rank_workers, cancel_event=cancel_event)
             return_code = 0 if fact_files else 1
+    except JobCancelled:
+        error = "用户已终止任务"
+        return_code = 2
+        fact_files = []
     except Exception as exc:
         error = str(exc)
         stderr_lines.append(error)
@@ -592,7 +632,7 @@ def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=
     stderr = "\n".join(line for line in stderr_lines if line)
     stdout_path.write_text(stdout, encoding="utf-8")
     stderr_path.write_text(stderr, encoding="utf-8")
-    status = "ok" if return_code == 0 and fact_files else "failed"
+    status = "cancelled" if return_code == 2 else ("ok" if return_code == 0 and fact_files else "failed")
     manifest = {
         "schema_version": 2,
         "collector": "fanqie-cdp-headed" if collector_mode == "headed" else "fanqie-http-ssr",
@@ -611,6 +651,9 @@ def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=
         "error": error or (stderr.strip()[-1500:] if status != "ok" else ""),
     }
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if status == "cancelled":
+        raise JobCancelled(error)
 
     if status == "ok":
         if on_event:

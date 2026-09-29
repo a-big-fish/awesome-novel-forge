@@ -15,6 +15,7 @@ import time
 from datetime import datetime
 
 from market.collectors.fanqie import collect_fanqie_facts
+from market.cancellation import JobCancelled, check_cancelled, terminate_process_tree
 from market.model_config import require_model_config
 from market.profiles import FANQIE_LONG, get_profile
 
@@ -246,9 +247,13 @@ class MarketRunner(BaseMarketRunner):
                 on_event(f"{board}：{progress.get('current_category', '更新进度')}",
                          source="collector", board=board, progress=progress)
 
+        cancel_event = job.get("cancel_event")
+        check_cancelled(cancel_event)
         collection = collect_fanqie_facts(profile, work_dir, log_path.parent, on_event,
                                           on_progress=board_progress,
-                                          collector_mode=job.get("collector_mode", "http"))
+                                          collector_mode=job.get("collector_mode", "http"),
+                                          rank_workers=job.get("rank_workers"), cancel_event=cancel_event)
+        check_cancelled(cancel_event)
         if on_event:
             on_event("榜单采集完成，正在准备报告分析", phase="analyze")
         prompt = build_task_prompt(
@@ -271,6 +276,7 @@ class MarketRunner(BaseMarketRunner):
         model_name = None
 
         for attempt, model_name in enumerate(models, start=1):
+            check_cancelled(cancel_event)
             staged_report.unlink(missing_ok=True)
             last_message.unlink(missing_ok=True)
             active_log_path = log_path if attempt == 1 else log_path.with_name(
@@ -364,8 +370,12 @@ class MarketRunner(BaseMarketRunner):
                 started_at = time.monotonic()
 
                 while proc.poll() is None:
+                    if cancel_event is not None and cancel_event.is_set():
+                        terminate_process_tree(proc)
+                        proc.wait(timeout=10)
+                        raise JobCancelled("用户已终止任务")
                     if time.monotonic() - started_at > self.timeout:
-                        proc.kill()
+                        terminate_process_tree(proc)
                         proc.wait()
                         detail = "".join(stderr_lines).strip()
                         suffix = f"，最后 CLI 输出:{detail[-500:]}" if detail else "，stdout/stderr 均无输出"
@@ -373,6 +383,7 @@ class MarketRunner(BaseMarketRunner):
                     time.sleep(0.2)
                 stdout_thread.join(timeout=2)
                 stderr_thread.join(timeout=2)
+                check_cancelled(cancel_event)
 
                 if proc.returncode != 0:
                     detail = "".join(stderr_lines).strip() or "codex exec 失败"
@@ -394,13 +405,17 @@ class MarketRunner(BaseMarketRunner):
                 if not staged_report.exists():
                     raise RuntimeError("Codex 未写出目标报告文件")
 
+                check_cancelled(cancel_event)
                 if on_event:
                     on_event("分析完成，正在校验并发布报告", phase="publish")
                 publish_report(staged_report, report_path, profile.key)
                 if on_event and not use_local_codex:
                     on_event(f"模型 {model_name} 执行成功")
                 break
+            except JobCancelled:
+                raise
             except Exception as exc:
+                check_cancelled(cancel_event)
                 label = "本机 Codex CLI" if use_local_codex else str(model_name)
                 attempt_errors.append(f"{label}: {exc}")
                 if attempt >= len(models):

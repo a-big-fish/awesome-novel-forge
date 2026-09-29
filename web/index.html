@@ -99,6 +99,8 @@ textarea{width:100%;min-height:68px;border:1px solid var(--line);border-radius:5
 .radar-step.done{border-color:var(--green);color:var(--ink)}
 .radar-step.current{border-color:var(--red);color:var(--ink);font-weight:600}
 .radar-run-activity{font-size:.84rem;overflow-wrap:anywhere;margin-top:.8rem}
+.radar-resource{margin-top:.85rem;padding:.7rem .85rem;background:#fff;border:1px solid var(--line);border-radius:5px;font-size:.8rem}
+.radar-resource.warn{border-color:rgba(179,64,42,.45);color:var(--red)}
 .radar-run details{margin-top:.65rem;color:var(--muted);font-size:.78rem}
 .radar-run summary{cursor:pointer}.radar-run li{margin:.25rem 0 0 1.2rem}
 .radar-boards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.7rem;margin-top:.8rem}
@@ -376,7 +378,7 @@ async function loadModelConfig(){
 }
 
 let MARKET=[], MARKET_JOBS=[], selectedMarket=null, MARKET_LOADING=false, MARKET_RENDER_KEY='';
-let PLATFORM=[], PLATFORM_JOBS=[], PLATFORM_PROFILES=[], selectedPlatform=null, selectedPlatformProfile='fanqie-long', selectedPlatformCollectorMode='http', PLATFORM_LOADING=false, PLATFORM_OFFLINE=false, PLATFORM_RENDER_KEY='';
+let PLATFORM=[], PLATFORM_JOBS=[], PLATFORM_PROFILES=[], selectedPlatform=null, selectedPlatformProfile='fanqie-long', selectedPlatformCollectorMode='http', selectedPlatformWorkers=2, PLATFORM_RESOURCES=null, PLATFORM_LOADING=false, PLATFORM_OFFLINE=false, PLATFORM_RENDER_KEY='';
 
 function inlineMarkdown(s){
   return esc(s).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>');
@@ -412,12 +414,12 @@ function markdownToHtml(md){
 
 function marketStatus(job){
   if(!job) return '';
-  const labels={queued:'排队中',running:'生成中',done:'完成',failed:'失败'};
+  const labels={queued:'排队中',running:'生成中',cancelling:'终止中',cancelled:'已终止',done:'完成',failed:'失败'};
   return labels[job.status]||job.status;
 }
 
 function latestJob(jobs){return jobs?.[0]||null}
-function activeJob(jobs){return jobs.find(j=>j.status==='queued'||j.status==='running')}
+function activeJob(jobs){return jobs.find(j=>['queued','running','cancelling'].includes(j.status))}
 
 function renderCodexStatus(){
   const el=$('#codex-status'); if(!el) return;
@@ -459,7 +461,7 @@ function renderMarket(force=false){
   if(!force && MARKET_RENDER_KEY===key){ renderCodexStatus(); return; }
   const report=MARKET.find(r=>r.id===selectedMarket)||MARKET[0];
   const job=MARKET_JOBS[0];
-  const busy=MARKET_LOADING||MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running')||PLATFORM_JOBS.some(j=>j.status==='queued'||j.status==='running');
+  const busy=MARKET_LOADING||MARKET_JOBS.some(j=>['queued','running','cancelling'].includes(j.status))||PLATFORM_JOBS.some(j=>['queued','running','cancelling'].includes(j.status));
   const listScroll=document.querySelector('#market .market-list')?.scrollTop||0;
   const bodyScroll=document.querySelector('#market .market-body')?.scrollTop||0;
   $('#market').innerHTML=`
@@ -492,7 +494,7 @@ function renderMarket(force=false){
 function selectMarket(id){selectedMarket=id;renderMarket(true)}
 
 async function generateMarket(){
-  if(MARKET_LOADING || MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running') || PLATFORM_JOBS.some(j=>j.status==='queued'||j.status==='running')) return;
+  if(MARKET_LOADING || MARKET_JOBS.some(j=>['queued','running','cancelling'].includes(j.status)) || PLATFORM_JOBS.some(j=>['queued','running','cancelling'].includes(j.status))) return;
   MARKET_LOADING=true; renderMarket();
   try {
     const res=await fetch('/api/market/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
@@ -554,6 +556,8 @@ function platformRenderKey(){
     selected:selectedPlatform,
     profile:selectedPlatformProfile,
     collectorMode:selectedPlatformCollectorMode,
+    workers:selectedPlatformWorkers,
+    resources:PLATFORM_RESOURCES,
     status:PLATFORM_JOBS[0]?.status,
     activity:PLATFORM_JOBS[0]?.activity,
     phase:PLATFORM_JOBS[0]?.phase,
@@ -575,7 +579,10 @@ function renderPlatform(force=false){
   }
   const report=PLATFORM.find(r=>r.id===selectedPlatform)||PLATFORM[0];
   const job=PLATFORM_JOBS[0];
-  const busy=PLATFORM_OFFLINE||PLATFORM_LOADING||PLATFORM_JOBS.some(j=>j.status==='queued'||j.status==='running')||MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running');
+  const busy=PLATFORM_OFFLINE||PLATFORM_LOADING||PLATFORM_JOBS.some(j=>['queued','running','cancelling'].includes(j.status))||MARKET_JOBS.some(j=>['queued','running','cancelling'].includes(j.status));
+  const resource=PLATFORM_RESOURCES;
+  const resourceReady=selectedPlatformWorkers!==4||resource?.ready===true;
+  const resourceText=resource?.snapshot?`可用内存 ${resource.snapshot.available_gb} GB · 提交余量 ${resource.snapshot.commit_headroom_gb} GB · CPU ${resource.snapshot.cpu_percent??'—'}% · 工作盘 ${resource.snapshot.disk_free_gb} GB`:'正在读取电脑资源…';
   const listScroll=document.querySelector('#platform-scan .market-list')?.scrollTop||0;
   const bodyScroll=document.querySelector('#platform-scan .market-body')?.scrollTop||0;
   const detailsOpen=!!document.querySelector('#platform-scan .radar-run details')?.open;
@@ -588,13 +595,18 @@ function renderPlatform(force=false){
         <select aria-label="平台策略" ${busy?'disabled':''} onchange="selectedPlatformProfile=this.value;renderPlatform(true)" style="border:1px solid var(--line);background:#fff;padding:.5rem .65rem;border-radius:4px">
           ${PLATFORM_PROFILES.map(p=>`<option value="${esc(p.key)}" ${p.key===selectedPlatformProfile?'selected':''}>${esc(p.name)}</option>`).join('')}
         </select>
-        <select aria-label="采集模式" ${busy?'disabled':''} onchange="selectedPlatformCollectorMode=this.value;renderPlatform(true)" style="border:1px solid var(--line);background:#fff;padding:.5rem .65rem;border-radius:4px">
+        <select aria-label="采集模式" ${busy?'disabled':''} onchange="selectedPlatformCollectorMode=this.value;PLATFORM_RESOURCES=null;renderPlatform(true);loadPlatformResources()" style="border:1px solid var(--line);background:#fff;padding:.5rem .65rem;border-radius:4px">
           <option value="http" ${selectedPlatformCollectorMode==='http'?'selected':''}>快速 HTTP</option>
           <option value="headed" ${selectedPlatformCollectorMode==='headed'?'selected':''}>前台 Chrome 诊断</option>
         </select>
-        <button class="primary" ${busy?'disabled':''} onclick="generatePlatform()">${PLATFORM_OFFLINE ? '服务未连接' : busy ? '生成中...' : '生成平台报告'}</button>
+        <select aria-label="榜单并行数" ${busy?'disabled':''} onchange="selectedPlatformWorkers=Number(this.value);PLATFORM_RESOURCES=null;renderPlatform(true);loadPlatformResources()" style="border:1px solid var(--line);background:#fff;padding:.5rem .65rem;border-radius:4px">
+          ${[1,2,4].map(n=>`<option value="${n}" ${n===selectedPlatformWorkers?'selected':''}>${n} 开</option>`).join('')}
+        </select>
+        <button class="primary" ${busy||!resourceReady?'disabled':''} onclick="generatePlatform()">${PLATFORM_OFFLINE ? '服务未连接' : busy ? '生成中...' : '生成平台报告'}</button>
+        ${job&&['queued','running'].includes(job.status)?`<button class="danger" onclick="cancelPlatform(${job.id})">终止任务</button>`:''}
       </div>
     </div>
+    <div class="radar-resource ${selectedPlatformWorkers===4&&!resourceReady?'warn':''}" role="status">${esc(resourceText)}${selectedPlatformWorkers===4?` · ${esc(resource?.reasons?.length?`四开已拒绝：${resource.reasons.join('；')}`:resource?.ready?'四开资源检查通过':'四开资源检查中，暂不可启动')}`:''}</div>
     ${renderPlatformRun(job)}
     <div class="market-grid">
       <div class="market-list">
@@ -619,10 +631,11 @@ function renderPlatform(force=false){
 function selectPlatform(id){selectedPlatform=id;renderPlatform(true)}
 
 async function generatePlatform(){
-  if(PLATFORM_LOADING || PLATFORM_JOBS.some(j=>j.status==='queued'||j.status==='running') || MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running')) return;
+  if(PLATFORM_LOADING || PLATFORM_JOBS.some(j=>['queued','running','cancelling'].includes(j.status)) || MARKET_JOBS.some(j=>['queued','running','cancelling'].includes(j.status))) return;
+  if(selectedPlatformWorkers===4 && PLATFORM_RESOURCES?.ready!==true) return;
   PLATFORM_LOADING=true; renderPlatform();
   try {
-    const res=await fetch('/api/platform-scan/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({profile:selectedPlatformProfile,collector_mode:selectedPlatformCollectorMode})});
+    const res=await fetch('/api/platform-scan/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({profile:selectedPlatformProfile,collector_mode:selectedPlatformCollectorMode,rank_workers:selectedPlatformWorkers})});
     const data=await res.json();
     if(!res.ok){alert(data.error||'平台报告任务创建失败');return}
     selectedPlatform=null; await loadPlatform();
@@ -655,10 +668,28 @@ async function loadPlatform(){
   }catch(err){PLATFORM_OFFLINE=true}
   renderPlatform();renderCodexStatus();
 }
+async function loadPlatformResources(){
+  const workers=selectedPlatformWorkers,mode=selectedPlatformCollectorMode;
+  try{
+    const res=await fetch(`/api/platform-scan/resources?workers=${workers}&mode=${mode}`);
+    const data=await res.json();
+    if(workers===selectedPlatformWorkers&&mode===selectedPlatformCollectorMode){PLATFORM_RESOURCES=data;renderPlatform(true)}
+  }catch(err){
+    if(workers===selectedPlatformWorkers&&mode===selectedPlatformCollectorMode){PLATFORM_RESOURCES={ready:false,reasons:['资源服务暂不可用']};renderPlatform(true)}
+  }
+}
+async function cancelPlatform(jobId){
+  try{
+    const res=await fetch(`/api/platform-scan/${jobId}/cancel`,{method:'POST'});
+    const data=await res.json();
+    if(!res.ok) alert(data.error||'终止失败');
+    await loadPlatform();
+  }catch(err){alert(`终止请求失败：${err.message||err}`)}
+}
 async function load(){
   const res=await fetch('/api/state');DATA=await res.json();render();
 }
-load();loadMarket();loadPlatform();loadModelConfig();setInterval(load,3000);setInterval(loadMarket,2000);setInterval(loadPlatform,2000);
+load();loadMarket();loadPlatform();loadPlatformResources();loadModelConfig();setInterval(load,3000);setInterval(loadMarket,2000);setInterval(loadPlatform,2000);setInterval(loadPlatformResources,15000);
 </script>
 </body>
 </html>
