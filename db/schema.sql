@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS market_jobs(
   log_path TEXT, pid INTEGER,
   events_json TEXT DEFAULT '[]',
   board_progress_json TEXT DEFAULT '{}',
+  collector_mode TEXT DEFAULT 'http',
   phase TEXT DEFAULT 'queued',       -- queued|collect|analyze|publish|done|failed
   profile TEXT DEFAULT 'fanqie-long',
   module TEXT DEFAULT 'market',        -- market|platform

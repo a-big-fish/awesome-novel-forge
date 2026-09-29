@@ -98,7 +98,7 @@ textarea{width:100%;min-height:68px;border:1px solid var(--line);border-radius:5
 .radar-step{border-top:3px solid var(--line);padding-top:.45rem;color:var(--muted);font-size:.8rem}
 .radar-step.done{border-color:var(--green);color:var(--ink)}
 .radar-step.current{border-color:var(--red);color:var(--ink);font-weight:600}
-.radar-run-activity{font-size:.84rem;overflow-wrap:anywhere}
+.radar-run-activity{font-size:.84rem;overflow-wrap:anywhere;margin-top:.8rem}
 .radar-run details{margin-top:.65rem;color:var(--muted);font-size:.78rem}
 .radar-run summary{cursor:pointer}.radar-run li{margin:.25rem 0 0 1.2rem}
 .radar-boards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.7rem;margin-top:.8rem}
@@ -376,7 +376,7 @@ async function loadModelConfig(){
 }
 
 let MARKET=[], MARKET_JOBS=[], selectedMarket=null, MARKET_LOADING=false, MARKET_RENDER_KEY='';
-let PLATFORM=[], PLATFORM_JOBS=[], PLATFORM_PROFILES=[], selectedPlatform=null, selectedPlatformProfile='fanqie-long', PLATFORM_LOADING=false, PLATFORM_OFFLINE=false, PLATFORM_RENDER_KEY='';
+let PLATFORM=[], PLATFORM_JOBS=[], PLATFORM_PROFILES=[], selectedPlatform=null, selectedPlatformProfile='fanqie-long', selectedPlatformCollectorMode='http', PLATFORM_LOADING=false, PLATFORM_OFFLINE=false, PLATFORM_RENDER_KEY='';
 
 function inlineMarkdown(s){
   return esc(s).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>');
@@ -522,11 +522,11 @@ function renderRadarBoards(job){
   const progress=job?.board_progress||{};
   return `<div class="radar-boards">${definitions.map(([key,label])=>{
     const board=progress[key]||{};
-    const status=board.status||'queued';
-    const statusText={queued:'待采集',running:'采集中',done:'已完成',failed:'采集失败'}[status]||status;
+    const status=board.status||(job?.status==='done'||job?.status==='failed'?'unknown':'queued');
+    const statusText={queued:'待采集',running:'采集中',done:'已完成',failed:'采集失败',unknown:'无历史记录'}[status]||status;
     const done=Number(board.categories_done||0),total=Number(board.categories_total||0);
     const width=total?Math.min(100,Math.round(done/total*100)):0;
-    const category=board.current_category||'等待开始';
+    const category=board.current_category||(status==='unknown'?'旧任务未记录分组进度':'等待开始');
     return `<div class="radar-board ${esc(status)}"><div class="radar-board-top"><strong>${label}</strong><span>${esc(statusText)}</span></div>
       <div class="radar-board-meter" role="progressbar" aria-label="${label}题材进度" aria-valuenow="${done}" aria-valuemin="0" aria-valuemax="${Math.max(total,done,1)}"><span style="width:${width}%"></span></div>
       <div class="radar-board-detail">题材 ${done}/${total||'待获取'} · 作品 ${Number(board.books||0)} · 标题 ${Number(board.titles||0)}<br>当前：${esc(category)}${board.error?`<br>错误：${esc(board.error)}`:''}<br>已用 <span class="radar-board-elapsed" data-board="${key}">${esc(boardElapsed(board))}</span></div></div>`;
@@ -540,7 +540,7 @@ function renderPlatformRun(job){
   const steps=labels.map((label,i)=>`<div class="radar-step ${job.status==='done'||i<index?'done':i===index&&job.status==='running'?'current':''}">${label}</div>`).join('');
   const events=(job.events||[]).slice(0,8);
   return `<div class="radar-run">
-    <div class="radar-run-head"><strong>${esc(marketStatus(job))} · ${esc(PLATFORM_PROFILES.find(p=>p.key===job.profile)?.name||job.profile||'平台报告')}</strong><span>已用 <span class="radar-elapsed">${esc(jobElapsed(job))}</span></span></div>
+    <div class="radar-run-head"><strong>${esc(marketStatus(job))} · ${esc(PLATFORM_PROFILES.find(p=>p.key===job.profile)?.name||job.profile||'平台报告')} · ${job.collector_mode==='headed'?'前台 Chrome':'HTTP 采集'}</strong><span>已用 <span class="radar-elapsed">${esc(jobElapsed(job))}</span></span></div>
     <div class="radar-run-steps">${steps}</div>
     ${renderRadarBoards(job)}
     <div class="radar-run-activity" role="status" aria-live="polite">${esc(job.activity||'等待任务事件')}</div>
@@ -553,6 +553,7 @@ function platformRenderKey(){
     profiles:PLATFORM_PROFILES.map(p=>[p.key,p.name]),
     selected:selectedPlatform,
     profile:selectedPlatformProfile,
+    collectorMode:selectedPlatformCollectorMode,
     status:PLATFORM_JOBS[0]?.status,
     activity:PLATFORM_JOBS[0]?.activity,
     phase:PLATFORM_JOBS[0]?.phase,
@@ -580,12 +581,16 @@ function renderPlatform(force=false){
   const detailsOpen=!!document.querySelector('#platform-scan .radar-run details')?.open;
   $('#platform-scan').innerHTML=`
     <div class="kicker">platform radar</div>
-    <div style="display:flex;justify-content:space-between;align-items:end;gap:1rem">
-      <div><h1>平台雷达</h1><div class="muted" style="font-size:.84rem">四组榜单默认两组同时采集，采完后由一次 Codex 分析生成报告。下方显示当前阶段和已用时间。</div>${PLATFORM_OFFLINE?'<div style="color:#a33;margin-top:.45rem">报告服务未连接。请启动 python -m orchestrator.server，页面会自动重连。</div>':''}</div>
-      <div style="display:flex;align-items:center;gap:.7rem">
+    <div style="display:flex;justify-content:space-between;align-items:end;flex-wrap:wrap;gap:1rem">
+      <div><h1>平台雷达</h1><div class="muted" style="font-size:.84rem">四组榜单默认两组同时采集。前台 Chrome 模式会打开独立窗口供你观察，采集可能更慢；采完后由一次 Codex 分析生成报告。</div>${PLATFORM_OFFLINE?'<div style="color:#a33;margin-top:.45rem">报告服务未连接。请启动 python -m orchestrator.server，页面会自动重连。</div>':''}</div>
+      <div style="display:flex;align-items:center;flex-wrap:wrap;gap:.7rem">
         <span class="muted" style="font-size:.78rem">${job?marketStatus(job):'暂无任务'}</span>
         <select aria-label="平台策略" ${busy?'disabled':''} onchange="selectedPlatformProfile=this.value;renderPlatform(true)" style="border:1px solid var(--line);background:#fff;padding:.5rem .65rem;border-radius:4px">
           ${PLATFORM_PROFILES.map(p=>`<option value="${esc(p.key)}" ${p.key===selectedPlatformProfile?'selected':''}>${esc(p.name)}</option>`).join('')}
+        </select>
+        <select aria-label="采集模式" ${busy?'disabled':''} onchange="selectedPlatformCollectorMode=this.value;renderPlatform(true)" style="border:1px solid var(--line);background:#fff;padding:.5rem .65rem;border-radius:4px">
+          <option value="http" ${selectedPlatformCollectorMode==='http'?'selected':''}>快速 HTTP</option>
+          <option value="headed" ${selectedPlatformCollectorMode==='headed'?'selected':''}>前台 Chrome 诊断</option>
         </select>
         <button class="primary" ${busy?'disabled':''} onclick="generatePlatform()">${PLATFORM_OFFLINE ? '服务未连接' : busy ? '生成中...' : '生成平台报告'}</button>
       </div>
@@ -617,7 +622,7 @@ async function generatePlatform(){
   if(PLATFORM_LOADING || PLATFORM_JOBS.some(j=>j.status==='queued'||j.status==='running') || MARKET_JOBS.some(j=>j.status==='queued'||j.status==='running')) return;
   PLATFORM_LOADING=true; renderPlatform();
   try {
-    const res=await fetch('/api/platform-scan/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({profile:selectedPlatformProfile})});
+    const res=await fetch('/api/platform-scan/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({profile:selectedPlatformProfile,collector_mode:selectedPlatformCollectorMode})});
     const data=await res.json();
     if(!res.ok){alert(data.error||'平台报告任务创建失败');return}
     selectedPlatform=null; await loadPlatform();

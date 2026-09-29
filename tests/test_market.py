@@ -86,6 +86,18 @@ class MarketTests(unittest.TestCase):
         self.assertEqual(len(result["fact_files"]), 2)
         self.assertGreaterEqual(peak, 2)
 
+    def test_headed_collector_uses_browser_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            fact = root / "visible-browser-fact.md"
+            fact.write_text("# 浏览器采集事实", encoding="utf-8")
+            with patch("market.collectors.fanqie._headed_collect", return_value=[str(fact)]) as headed:
+                result = collect_fanqie_facts(FANQIE_LONG, root / "work", root / "logs",
+                                               collector_mode="headed")
+            self.assertEqual(result["status"], "ok")
+            self.assertEqual(result["collector"], "fanqie-cdp-headed")
+            headed.assert_called_once()
+
     def test_mock_runner_writes_valid_report(self):
         with tempfile.TemporaryDirectory() as td:
             out_dir = pathlib.Path(td)
@@ -221,6 +233,28 @@ class MarketTests(unittest.TestCase):
                     os.environ.pop("MARKET_RUNNER", None)
                 else:
                     os.environ["MARKET_RUNNER"] = old_env
+
+    def test_platform_job_records_headed_mode(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = pathlib.Path(td) / "market.db"
+            old_db, old_dir = server.DB, server.PLATFORM_REPORT_DIR
+            server.DB = db
+            server.PLATFORM_REPORT_DIR = pathlib.Path(td) / "reports"
+            try:
+                with patch.dict(os.environ, {"MARKET_RUNNER": "mock"}):
+                    job_id = server.create_market_job("2026-09", "fanqie-long", module="platform",
+                                                      collector_mode="headed")
+                    for _ in range(100):
+                        job = server.market_jobs("platform")[0]
+                        if job["status"] in {"done", "failed"}:
+                            break
+                        time.sleep(0.02)
+                self.assertEqual(job["id"], job_id)
+                self.assertEqual(job["status"], "done")
+                self.assertEqual(job["collector_mode"], "headed")
+                self.assertEqual(job["board_progress"], {})
+            finally:
+                server.DB, server.PLATFORM_REPORT_DIR = old_db, old_dir
 
 
     def test_original_market_and_platform_prompts_are_separate(self):

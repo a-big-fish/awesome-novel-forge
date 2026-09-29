@@ -90,7 +90,7 @@ function ab(port, ...args) {
       invocation.args,
       {
         encoding: "utf-8",
-        timeout: 20000,
+        timeout: Math.max(20000, Number(process.env.MARKET_AGENT_BROWSER_TIMEOUT || 60000)),
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       }

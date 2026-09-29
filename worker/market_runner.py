@@ -247,7 +247,8 @@ class MarketRunner(BaseMarketRunner):
                          source="collector", board=board, progress=progress)
 
         collection = collect_fanqie_facts(profile, work_dir, log_path.parent, on_event,
-                                          on_progress=board_progress)
+                                          on_progress=board_progress,
+                                          collector_mode=job.get("collector_mode", "http"))
         if on_event:
             on_event("榜单采集完成，正在准备报告分析", phase="analyze")
         prompt = build_task_prompt(

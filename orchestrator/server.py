@@ -177,6 +177,8 @@ def ensure_market_job_columns(con):
         con.execute("ALTER TABLE market_jobs ADD COLUMN events_json TEXT DEFAULT '[]'")
     if "board_progress_json" not in columns:
         con.execute("ALTER TABLE market_jobs ADD COLUMN board_progress_json TEXT DEFAULT '{}'")
+    if "collector_mode" not in columns:
+        con.execute("ALTER TABLE market_jobs ADD COLUMN collector_mode TEXT DEFAULT 'http'")
     if "phase" not in columns:
         con.execute("ALTER TABLE market_jobs ADD COLUMN phase TEXT DEFAULT 'queued'")
     con.execute("UPDATE market_jobs SET phase=status WHERE phase='queued' AND status IN ('done', 'failed')")
@@ -260,7 +262,7 @@ def _write_run_metadata(path, payload):
     temporary.replace(path)
 
 
-def _run_market_job(job_id, requested_date, module="market", profile_key=None):
+def _run_market_job(job_id, requested_date, module="market", profile_key=None, collector_mode="http"):
     is_platform = module == "platform"
     profile = get_profile(profile_key or FANQIE_LONG.key) if is_platform else None
     report_dir = PLATFORM_REPORT_DIR if is_platform else MARKET_REPORT_DIR
@@ -289,6 +291,7 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None):
         "date": requested_date,
         "profile": profile_value,
         "module": module,
+        "collector_mode": collector_mode,
         "task_content": task_content,
         "log_path": str(log_path),
         "stderr_path": str(stderr_path),
@@ -297,6 +300,7 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None):
         "job_id": job_id,
         "module": module,
         "profile": profile_value,
+        "collector_mode": collector_mode,
         "report_period": requested_date,
         "task_content": task_content,
         "started_at": started_at.isoformat(),
@@ -475,9 +479,11 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None):
             con.close()
 
 
-def create_market_job(requested_date=None, profile_key=None, module="market"):
+def create_market_job(requested_date=None, profile_key=None, module="market", collector_mode="http"):
     if module not in {"market", "platform"}:
         raise ValueError(f"未知报告模块: {module}")
+    if collector_mode not in {"http", "headed"} or (module != "platform" and collector_mode != "http"):
+        raise ValueError(f"未知采集模式: {collector_mode}")
     profile = get_profile(profile_key or FANQIE_LONG.key) if module == "platform" else None
     date_text = requested_date or datetime.date.today().strftime("%Y-%m")
     if not re.fullmatch(r"\d{4}-\d{2}", date_text):
@@ -494,8 +500,8 @@ def create_market_job(requested_date=None, profile_key=None, module="market"):
             raise RuntimeError("已有报告任务在运行")
         profile_value = profile.key if profile else "original-market"
         cur = con.execute(
-            "INSERT INTO market_jobs(status, profile, module) VALUES('queued', ?, ?)",
-            (profile_value, module),
+            "INSERT INTO market_jobs(status, profile, module, collector_mode) VALUES('queued', ?, ?, ?)",
+            (profile_value, module, collector_mode),
         )
         job_id = cur.lastrowid
         con.commit()
@@ -504,7 +510,7 @@ def create_market_job(requested_date=None, profile_key=None, module="market"):
 
     thread = threading.Thread(
         target=_run_market_job,
-        args=(job_id, date_text, module, profile.key if profile else None),
+        args=(job_id, date_text, module, profile.key if profile else None, collector_mode),
         daemon=True,
         name=f"{module}-job-{job_id}",
     )
@@ -594,6 +600,7 @@ class Handler(SimpleHTTPRequestHandler):
                         payload.get("date"),
                         payload.get("profile") or FANQIE_LONG.key,
                         module="platform",
+                        collector_mode=payload.get("collector_mode") or "http",
                     )
                 return self.send_json({"ok": True, "job_id": job_id})
             except Exception as exc:

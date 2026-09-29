@@ -5,8 +5,11 @@ import json
 import os
 import pathlib
 import re
+import shutil
+import socket
 import subprocess
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from types import SimpleNamespace
@@ -370,7 +373,160 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
     return fact_files
 
 
-def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=None, on_progress=None):
+def _chrome_executable() -> str:
+    candidates = [
+        os.environ.get("MARKET_CHROME_BIN"),
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        shutil.which("google-chrome"),
+        shutil.which("chromium"),
+    ]
+    for candidate in candidates:
+        if candidate and pathlib.Path(candidate).is_file():
+            return str(candidate)
+    raise RuntimeError("未找到 Chrome；可设置 MARKET_CHROME_BIN 指向 chrome.exe")
+
+
+def _start_visible_chrome(port: int) -> subprocess.Popen:
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
+            raise RuntimeError(f"Chrome 调试端口 {port} 已被占用；请设置 MARKET_HEAD_CHROME_PORT")
+    profile_dir = pathlib.Path(__file__).resolve().parents[2] / ".local-tools" / "chrome-profiles" / str(port)
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.Popen(
+        [_chrome_executable(), f"--remote-debugging-port={port}",
+         f"--user-data-dir={profile_dir}", "--no-first-run", "--no-default-browser-check",
+         "--new-window", "about:blank"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    for _ in range(80):
+        if proc.poll() is not None:
+            break
+        try:
+            with urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1) as response:
+                if response.status == 200:
+                    return proc
+        except (URLError, TimeoutError, OSError):
+            time.sleep(0.25)
+    proc.terminate()
+    raise RuntimeError(f"前台 Chrome 未能在端口 {port} 启动")
+
+
+def _headed_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event=None, on_progress=None):
+    channels, types, top = _collector_args(profile)
+    tasks = [(channel, rank_type) for channel in channels for rank_type in types]
+    concurrency = min(max(1, min(int(os.environ.get("MARKET_RANK_WORKERS", "2")), 2)), len(tasks))
+    base_port = int(os.environ.get("MARKET_HEAD_CHROME_PORT", "9322"))
+    _chrome_executable()
+    for port in range(base_port, base_port + concurrency):
+        with socket.socket() as probe:
+            probe.settimeout(1)
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                raise RuntimeError(f"Chrome 调试端口 {port} 已被占用；请设置 MARKET_HEAD_CHROME_PORT")
+    browser_bin = pathlib.Path(__file__).resolve().parents[2] / ".local-tools" / "agent-browser" / "node_modules" / ".bin"
+    if not (browser_bin / "agent-browser.cmd").exists() and not shutil.which("agent-browser"):
+        raise RuntimeError("缺少 agent-browser；请检查项目 .local-tools/agent-browser 安装")
+    environment = dict(os.environ)
+    environment["PATH"] = str(browser_bin) + os.pathsep + environment.get("PATH", "")
+    event_lock = threading.Lock()
+    session_dir = raw_dir / f"headed-{datetime.now().astimezone().strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    session_dir.mkdir(parents=True, exist_ok=True)
+
+    def report_event(message):
+        if on_event:
+            with event_lock:
+                on_event(message, source="collector")
+
+    def report_progress(board, values):
+        if on_progress:
+            with event_lock:
+                on_progress(board, values)
+
+    def run_lane(lane_index, lane_tasks):
+        port = base_port + lane_index
+        browser = _start_visible_chrome(port)
+        results = []
+        try:
+            for channel, rank_type in lane_tasks:
+                gender = "男频" if channel == "1" else "女频"
+                type_name = "阅读榜" if rank_type == "2" else "新书榜"
+                board = f"{'male' if channel == '1' else 'female'}-{'read' if rank_type == '2' else 'new'}"
+                command = [os.environ.get("NODE_BIN", "node"), str(profile.collector_script),
+                           "--channel", channel, "--type", rank_type, "--top", str(top),
+                           "--outdir", str(session_dir), "--port", str(port)]
+                max_categories = os.environ.get("MARKET_MAX_CATEGORIES", "").strip()
+                if max_categories:
+                    command.extend(["--max-categories", max_categories])
+                report_event(f"前台 Chrome {port} 已启动，采集{gender}{type_name}")
+                report_progress(board, {"status": "running", "started_at": datetime.now().astimezone().isoformat()})
+                process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           text=True, encoding="utf-8", errors="replace", env=environment)
+                errors = []
+
+                def read_errors():
+                    for line in process.stderr or []:
+                        errors.append(line.rstrip())
+
+                error_thread = threading.Thread(target=read_errors, daemon=True)
+                error_thread.start()
+                timeout = int(os.environ.get("MARKET_COLLECTOR_TIMEOUT", "1800"))
+                timed_out = threading.Event()
+
+                def expire():
+                    timed_out.set()
+                    process.kill()
+
+                timer = threading.Timer(timeout, expire)
+                timer.start()
+                try:
+                    for line in process.stdout or []:
+                        line = line.rstrip()
+                        if line.startswith("@@RADAR_PROGRESS@@"):
+                            try:
+                                data = json.loads(line[len("@@RADAR_PROGRESS@@"):])
+                                key = data.pop("board")
+                                if data.get("status") in {"done", "failed"}:
+                                    data["finished_at"] = datetime.now().astimezone().isoformat()
+                                report_progress(key, data)
+                            except (ValueError, KeyError):
+                                stderr_lines.append(f"进度事件解析失败: {line[:240]}")
+                        else:
+                            stdout_lines.append(line)
+                            if line.strip().startswith("[") or "已保存" in line:
+                                report_event(f"{gender}{type_name}：{line.strip()[:160]}")
+                    return_code = process.wait()
+                finally:
+                    timer.cancel()
+                    error_thread.join(timeout=2)
+                stderr_lines.extend(errors)
+                files = list(session_dir.glob(f"番茄{gender}{type_name}_全题材_*.md"))
+                if return_code == 0 and files:
+                    results.extend(str(path.resolve()) for path in files)
+                else:
+                    reason = "采集超时" if timed_out.is_set() else (errors[-1] if errors else f"退出码 {return_code}")
+                    report_progress(board, {"status": "failed", "current_category": "采集失败",
+                                            "error": reason[:250], "finished_at": datetime.now().astimezone().isoformat()})
+                    report_event(f"{gender}{type_name}采集失败：{reason[:160]}")
+        finally:
+            browser.terminate()
+            try:
+                browser.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                browser.kill()
+        return results
+
+    lanes = [tasks[index::concurrency] for index in range(concurrency)]
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        futures = [pool.submit(run_lane, index, lane) for index, lane in enumerate(lanes)]
+        results = []
+        for future in as_completed(futures):
+            results.extend(future.result())
+    return results
+
+
+def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=None, on_progress=None,
+                         collector_mode="http"):
     """采集番茄榜单与作品事实并写出机器可读清单。
 
     生产路径默认直接请求番茄官网 SSR HTML 与作品详情页，不再依赖全局
@@ -420,6 +576,9 @@ def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=
             stdout_lines.append(completed.stdout or "")
             stderr_lines.append(completed.stderr or "")
             fact_files = sorted(str(path.resolve()) for path in raw_dir.glob("*.md"))
+        elif collector_mode == "headed":
+            fact_files = _headed_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event, on_progress)
+            return_code = 0 if fact_files else 1
         else:
             fact_files = _native_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event, on_progress)
             return_code = 0 if fact_files else 1
@@ -427,7 +586,7 @@ def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=
         error = str(exc)
         stderr_lines.append(error)
         return_code = 1
-        fact_files = sorted(str(path.resolve()) for path in raw_dir.glob("*.md"))
+        fact_files = []
 
     stdout = "\n".join(line for line in stdout_lines if line)
     stderr = "\n".join(line for line in stderr_lines if line)
@@ -436,7 +595,7 @@ def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=
     status = "ok" if return_code == 0 and fact_files else "failed"
     manifest = {
         "schema_version": 2,
-        "collector": "fanqie-http-ssr",
+        "collector": "fanqie-cdp-headed" if collector_mode == "headed" else "fanqie-http-ssr",
         "upstream_version": "0.7.10",
         "upstream_strategy_version": "story-0.7.10",
         "profile": profile.key,
@@ -445,7 +604,7 @@ def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=
         "status": status,
         "required": required,
         "return_code": return_code,
-        "command": command if run_command is not None else ["internal", "fanqie-http-ssr"],
+        "command": command if run_command is not None else ["internal", "fanqie-cdp-headed" if collector_mode == "headed" else "fanqie-http-ssr"],
         "fact_files": fact_files,
         "stdout_log": str(stdout_path.resolve()),
         "stderr_log": str(stderr_path.resolve()),
@@ -458,7 +617,7 @@ def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=
             on_event(f"事实采集完成：{len(fact_files)} 份榜单原始文件")
         return manifest
 
-    message = "番茄事实采集失败；当前采集器使用官网 HTTP 直连，不依赖 agent-browser"
+    message = "番茄事实采集失败；请查看采集日志与四组榜单状态"
     if required:
         raise RuntimeError(f"{message}。详情：{manifest['error'][-700:]}")
     if on_event:

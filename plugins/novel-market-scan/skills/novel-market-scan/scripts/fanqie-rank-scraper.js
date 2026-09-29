@@ -229,6 +229,15 @@ const OUTDIR = getArg(args, "--outdir") || ".";
 const CHANNEL = getArg(args, "--channel") || "1";
 const TYPE = getArg(args, "--type") || "2";
 const TOP = parseInt(getArg(args, "--top") || "20", 10);
+const MAX_CATEGORIES = parseInt(getArg(args, "--max-categories") || "0", 10);
+
+function boardKey(ch, type) {
+  return `${ch === "1" ? "male" : "female"}-${type === "2" ? "read" : "new"}`;
+}
+
+function progress(ch, type, data) {
+  console.log("@@RADAR_PROGRESS@@" + JSON.stringify({ board: boardKey(ch, type), ...data }));
+}
 
 function channelLabel(ch) {
   return ch === "1" ? "男频" : "女频";
@@ -242,6 +251,8 @@ function scrapeChannel(ch, type) {
   const chLabel = channelLabel(ch);
   const tyLabel = typeLabel(type);
   console.log(`\n→ 采集 ${chLabel}${tyLabel}...`);
+  progress(ch, type, { status: "running", current_category: "打开榜单", categories_done: 0,
+    categories_total: 0, books: 0, titles: 0 });
 
   // 用已知品类 ID 作为入口，确保菜单只显示当前频道/类型的品类
   const initCatId = ch === "1" ? "1141" : "1139"; // 男频:西方奇幻 / 女频:古风世情
@@ -281,6 +292,8 @@ function scrapeChannel(ch, type) {
   } else {
     console.log(`  发现 ${categories.length} 个品类`);
   }
+  if (MAX_CATEGORIES > 0) categories = categories.slice(0, MAX_CATEGORIES);
+  progress(ch, type, { categories_total: categories.length });
 
   const now = new Date().toISOString();
   const lines = [
@@ -301,6 +314,7 @@ function scrapeChannel(ch, type) {
   for (let ci = 0; ci < categories.length; ci++) {
     const cat = categories[ci];
     console.log(`  [${ci + 1}/${categories.length}] ${cat.name}`);
+    progress(ch, type, { current_category: cat.name });
 
     try {
       ab(PORT, "open", `https://fanqienovel.com${cat.href}`);
@@ -357,6 +371,7 @@ function scrapeChannel(ch, type) {
       );
       bodyLines.push(`## ${cat.name} — 采集失败`, "", "---", "");
     }
+    progress(ch, type, { categories_done: ci + 1, books: totalBooks, titles: resolvedTitles });
   }
 
   // 质量状态：标题解析比例是番茄采集成败的核心信号
@@ -382,6 +397,9 @@ function scrapeChannel(ch, type) {
     );
   }
 
+  progress(ch, type, { status: totalBooks > 0 ? "done" : "failed", current_category: "采集结束",
+    books: totalBooks, titles: resolvedTitles });
+
   return lines.concat(bodyLines).join("\n");
 }
 
@@ -400,7 +418,10 @@ function main() {
     for (const ty of types) {
       try {
         const content = scrapeChannel(ch, ty);
-        if (!content) continue;
+        if (!content) {
+          progress(ch, ty, { status: "failed", current_category: "榜单页不可用" });
+          continue;
+        }
 
         const filename = `番茄${channelLabel(ch)}${typeLabel(ty)}_全题材_${localDateStamp()}.md`;
         fs.mkdirSync(OUTDIR, { recursive: true });
@@ -409,6 +430,8 @@ function main() {
         written++;
         console.log(`  ✓ 已保存: ${filepath}`);
       } catch (chErr) {
+        progress(ch, ty, { status: "failed", current_category: "采集失败",
+          error: String(chErr && chErr.message ? chErr.message : chErr).slice(0, 250) });
         console.error(
           `[fanqie] ${channelLabel(ch)}${typeLabel(ty)} 采集失败，跳过: ${chErr && chErr.message ? chErr.message : chErr}`
         );
