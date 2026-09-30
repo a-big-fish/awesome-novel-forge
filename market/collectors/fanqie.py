@@ -221,6 +221,8 @@ def _rank_books(state: dict, top: int) -> list[dict]:
             {
                 "bookId": book_id,
                 "rank_title": item.get("bookName") or "",
+                "rank_author": item.get("author") or "",
+                "rank_abstract": item.get("abstract") or "",
                 "read_count": item.get("read_count") or item.get("readCount") or "",
                 "wordNumber": item.get("wordNumber") or item.get("word_number") or "",
                 "creationStatus": item.get("creationStatus"),
@@ -381,7 +383,14 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                             detail = detail_cache.get(book["bookId"], {})
                             total_books += 1
                             title = str(detail.get("title") or "").strip()
-                            if not title:
+                            author = str(detail.get("author") or "").strip()
+                            abstract = str(detail.get("desc") or "").strip()
+                            needs_rank_text = any((
+                                not title and book.get("rank_title"),
+                                not author and book.get("rank_author"),
+                                not abstract and book.get("rank_abstract"),
+                            ))
+                            if needs_rank_text:
                                 if category_font_matches and font_map is None:
                                     try:
                                         font_map = _load_rank_font_map(page)
@@ -390,17 +399,22 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                                         stderr_lines.append(
                                             f"[fanqie] {gender}{type_name} 榜单字体对照表不可用: {exc}"
                                         )
-                                title = _decode_rank_title(
-                                    book.get("rank_title", ""), font_map if category_font_matches else {}
-                                )
-                                if not title and book.get("rank_title"):
+                                active_map = font_map if category_font_matches else {}
+                                if not title:
+                                    title = _decode_rank_title(book.get("rank_title", ""), active_map)
+                                if not author:
+                                    author = _decode_rank_title(book.get("rank_author", ""), active_map)
+                                if not abstract:
+                                    abstract = _decode_rank_title(book.get("rank_abstract", ""), active_map)
+                            if not title:
+                                if book.get("rank_title"):
                                     stderr_lines.append(
                                         f"[fanqie] {gender}{type_name}/{category['name']} "
                                         f"榜单标题未解析 bookId={book['bookId']}"
                                     )
                             if title:
                                 resolved_titles += 1
-                            author = str(detail.get("author") or "未知").strip() or "未知"
+                            author = author or "未知"
                             category_name = str(detail.get("category") or category["name"]).strip()
                             lines.append(f"### #{pos} {title or '（标题待解析）'}")
                             if title and not detail.get("title"):
@@ -409,14 +423,15 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                                 f"*{author} · {category_name} · {_fmt_status(book['creationStatus'])} · "
                                 f"{_fmt_count(book['read_count'])} 在读 · {_fmt_count(book['wordNumber'])}字*"
                             )
-                            if detail.get("tags"):
-                                lines.append(f"**标签：** {detail['tags']}")
+                            tags = detail.get("tags") or _tags_from_abstract(abstract)
+                            if tags:
+                                lines.append(f"**标签：** {tags}")
                             if book.get("rankPosDiff") not in (None, ""):
                                 lines.append(f"**名次变化：** {book['rankPosDiff']}")
                             lines.append(f"**最新更新：** {book.get('lastChapterTitle') or '未知'}")
                             lines.append(f"**bookId：** {book['bookId']}")
                             lines.append(f"[作品页](https://fanqienovel.com/page/{book['bookId']})")
-                            desc = _clean_desc(str(detail.get("desc") or ""))
+                            desc = _clean_desc(abstract)
                             if desc:
                                 lines.extend(["", "**简介**", "", desc])
                             if detail.get("error"):

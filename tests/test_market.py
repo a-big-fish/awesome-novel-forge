@@ -27,6 +27,7 @@ class MarketTests(unittest.TestCase):
         table = json.loads((pathlib.Path(__file__).resolve().parents[1] / "market" / "collectors" /
                             "fanqie_font_map.json").read_text(encoding="utf-8"))
         font_map = {chr(int(code, 16)): char for code, char in table["mapping"].items()}
+        self.assertEqual(len(font_map), 362)
         # 从 360 个去重女频 bookId 中以 Random(20260930) 固定抽取。
         samples = {
             "7660824926907026456": ("\ue547\ue52a\ue41e唯\ue4de\ue4f3宋\ue542\ue542", "她不是唯一的宋太太"),
@@ -38,6 +39,8 @@ class MarketTests(unittest.TestCase):
         for book_id, (encoded, expected) in samples.items():
             with self.subTest(book_id=book_id):
                 self.assertEqual(_decode_rank_title(encoded, font_map), expected)
+        # e467 来自女频作品详情明文，旧的字形匹配表未覆盖。
+        self.assertEqual(_decode_rank_title("\ue439\ue52a\ue467舟渡", font_map), "何不同舟渡")
         self.assertEqual(_decode_rank_title("\ue000", font_map), "")
 
     def test_rank_font_map_rejects_changed_font(self):
@@ -101,7 +104,8 @@ class MarketTests(unittest.TestCase):
     def test_empty_detail_uses_verified_rank_title(self):
         encoded = "\ue547\ue52a\ue41e唯\ue4de\ue4f3宋\ue542\ue542"
         state = {"rank": {"rankCategoryTypeList": {"female": [{"id": "1139", "name": "古风世情"}]},
-                          "book_list": [{"bookId": "7660824926907026456", "bookName": encoded}]}}
+                          "book_list": [{"bookId": "7660824926907026456", "bookName": encoded,
+                                         "author": "宋\ue542\ue542", "abstract": "\ue547\ue52a\ue41e"}]}}
         page = ('<link href="https://lf6-awef.bytetos.com/obj/awesome-font/c/dc027189e0ba4cd.otf">'
                 '<script>window.__INITIAL_STATE__=' + json.dumps(state) + ';</script>')
         table = json.loads((pathlib.Path(__file__).resolve().parents[1] / "market" / "collectors" /
@@ -123,6 +127,8 @@ class MarketTests(unittest.TestCase):
                 result = collect_fanqie_facts(profile, root / "work", root / "logs")
             fact = pathlib.Path(result["fact_files"][0]).read_text(encoding="utf-8")
             self.assertIn("### #1 她不是唯一的宋太太", fact)
+            self.assertIn("宋太太 · 古风世情", fact)
+            self.assertIn("**简介**\n\n她不是", fact)
             self.assertIn("**标题来源：** 榜单字体对照表", fact)
             self.assertIn("**详情采集异常：** 响应正文为空", fact)
             self.assertIn("标题解析：成功 1 / 共 1", fact)
