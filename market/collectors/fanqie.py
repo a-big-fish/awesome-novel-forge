@@ -120,6 +120,42 @@ def _write_unresolved_snapshot(raw_dir: pathlib.Path, board_key: str, category: 
     return snapshot
 
 
+def _enrich_headed_snapshots(session_dir: pathlib.Path, board_key: str, stderr_lines: list[str]) -> None:
+    """为前台采集的待解析记录保存当时字体，支持新字体事后建表。"""
+    cache: dict[str, bytes | str] = {}
+    for snapshot_path in (session_dir / "unresolved" / board_key).rglob("unresolved-*.json"):
+        try:
+            snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+            font_url = str(snapshot.get("font_url") or "")
+            if not font_url.startswith("https://") or not font_url.endswith(".otf"):
+                continue
+            if font_url not in cache:
+                try:
+                    request = Request(font_url, headers={"User-Agent": USER_AGENT})
+                    with urlopen(request, timeout=25) as response:
+                        data = response.read(1024 * 1024 + 1)
+                    if not data or len(data) > 1024 * 1024:
+                        raise ValueError("字体响应为空或超过 1 MiB")
+                    cache[font_url] = data
+                except Exception as exc:
+                    cache[font_url] = str(exc)
+            data = cache[font_url]
+            if isinstance(data, str):
+                snapshot["font_capture_error"] = data
+            else:
+                font_path = snapshot_path.parent / "rank-font.otf"
+                font_path.write_bytes(data)
+                actual_hash = hashlib.sha256(data).hexdigest()
+                snapshot["font_verified"] = bool(snapshot.get("font_verified")) and (
+                    snapshot.get("font_sha256") == actual_hash
+                )
+                snapshot["font_sha256"] = actual_hash
+                snapshot["font_file"] = str(font_path.resolve())
+            snapshot_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception as exc:
+            stderr_lines.append(f"[fanqie] 前台诊断快照补全失败 {snapshot_path}: {exc}")
+
+
 def _fetch_text(url: str, timeout: int = 25) -> str:
     request = Request(
         url,
@@ -626,6 +662,8 @@ def _headed_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event=None,
     environment = dict(os.environ)
     environment["PATH"] = str(browser_bin) + os.pathsep + environment.get("PATH", "")
     event_lock = threading.Lock()
+    font_check_lock = threading.Lock()
+    verified_font_urls: set[str] = set()
     session_dir = raw_dir / f"headed-{datetime.now().astimezone().strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     session_dir.mkdir(parents=True, exist_ok=True)
 
@@ -653,13 +691,29 @@ def _headed_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event=None,
                 command = [os.environ.get("NODE_BIN", "node"), str(profile.collector_script),
                            "--channel", channel, "--type", rank_type, "--top", str(top),
                            "--outdir", str(session_dir), "--port", str(port)]
+                board_environment = dict(environment)
+                try:
+                    seed_cat = "1141" if channel == "1" else "1139"
+                    seed_page = _fetch_text(f"https://fanqienovel.com/rank/{channel}_{rank_type}_{seed_cat}")
+                    font_url = _rank_font_url(seed_page)
+                    with font_check_lock:
+                        if font_url not in verified_font_urls:
+                            _load_rank_font_map(seed_page)
+                            verified_font_urls.add(font_url)
+                    board_environment["FANQIE_FONT_MAP_VERIFIED"] = "1"
+                    board_environment["FANQIE_FONT_MAP_FILE"] = str(_FONT_MAP_PATH)
+                    board_environment["FANQIE_FONT_SHA256"] = json.loads(
+                        _FONT_MAP_PATH.read_text(encoding="utf-8")
+                    )["sha256"]
+                except Exception as exc:
+                    stderr_lines.append(f"[fanqie] {gender}{type_name} 前台字体对照表不可用: {exc}")
                 max_categories = os.environ.get("MARKET_MAX_CATEGORIES", "").strip()
                 if max_categories:
                     command.extend(["--max-categories", max_categories])
                 report_event(f"前台 Chrome {port} 已启动，采集{gender}{type_name}")
                 report_progress(board, {"status": "running", "started_at": datetime.now().astimezone().isoformat()})
                 process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                           text=True, encoding="utf-8", errors="replace", env=environment)
+                                           text=True, encoding="utf-8", errors="replace", env=board_environment)
                 errors = []
 
                 def read_errors():
@@ -709,6 +763,8 @@ def _headed_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event=None,
                     stop_cancel_watch.set()
                     cancel_thread.join(timeout=1)
                     error_thread.join(timeout=2)
+                if cancel_event is None or not cancel_event.is_set():
+                    _enrich_headed_snapshots(session_dir, board, stderr_lines)
                 check_cancelled(cancel_event)
                 stderr_lines.extend(errors)
                 files = list(session_dir.glob(f"番茄{gender}{type_name}_全题材_*.md"))

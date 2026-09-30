@@ -4,6 +4,8 @@ import json
 import gzip
 import hashlib
 import pathlib
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -20,7 +22,8 @@ from worker.market_runner import (
     validate_report,
     write_user_log,
 )
-from market.collectors.fanqie import _decode_rank_title, _fetch_text, _load_rank_font_map, collect_fanqie_facts
+from market.collectors.fanqie import (_decode_rank_title, _enrich_headed_snapshots, _fetch_text,
+                                      _load_rank_font_map, collect_fanqie_facts)
 from market.collectors.fanqie_reparse import reparse
 from market.profiles import FANQIE_LONG, FANQIE_SHORT, get_profile
 
@@ -178,7 +181,7 @@ class MarketTests(unittest.TestCase):
             fact_path = pathlib.Path(manifest["fact_files"][0])
             self.assertIn("（标题待解析）", fact_path.read_text(encoding="utf-8"))
             map_path = root / "new-font-map.json"
-            map_path.write_text(json.dumps({"sha256": snapshot["font_sha256"],
+            map_path.write_text(json.dumps({"font_url": font_url, "sha256": snapshot["font_sha256"],
                                             "mapping": {"e547": "她", "e52a": "不", "e41e": "是"}}),
                                 encoding="utf-8")
             result = reparse(work, map_path, apply=True)
@@ -189,6 +192,69 @@ class MarketTests(unittest.TestCase):
             self.assertIn("标题解析：成功 1 / 共 1", updated)
             self.assertIn("标题待处理快照：0", updated)
             self.assertTrue(fact_path.with_suffix(".md.before-reparse.bak").exists())
+            snapshot["font_file"] = ""
+            snapshot["font_verified"] = True
+            pathlib.Path(manifest["diagnostic_files"][0]).write_text(
+                json.dumps(snapshot, ensure_ascii=False), encoding="utf-8"
+            )
+            self.assertEqual(reparse(work, map_path)["resolved"][0]["title"], "她")
+
+    @unittest.skipUnless(shutil.which("node"), "需要 Node.js 验证前台采集脚本")
+    def test_headed_rank_fallback_uses_same_font_table(self):
+        script = (pathlib.Path(__file__).resolve().parents[1] / "plugins" / "novel-market-scan" /
+                  "skills" / "novel-market-scan" / "scripts" / "fanqie-rank-scraper.js")
+        table_path = pathlib.Path(__file__).resolve().parents[1] / "market" / "collectors" / "fanqie_font_map.json"
+        table = json.loads(table_path.read_text(encoding="utf-8"))
+        environment = {**os.environ, "FANQIE_FONT_MAP_VERIFIED": "1", "FANQIE_FONT_MAP_FILE": str(table_path),
+                       "FANQIE_FONT_SHA256": table["sha256"]}
+        code = ("const s=require(process.argv[1]);const vm=require('vm');"
+                "const t=require(process.argv[2]);"
+                "if(s.decodeRankText('\\uE439\\uE52A\\uE467舟渡',t)!=='何不同舟渡')process.exit(2);"
+                "if(!s.buildBookListJS().includes('rank_title'))process.exit(3);"
+                "const url=vm.runInNewContext(s.buildFontUrlJS(),{document:{documentElement:{outerHTML:"
+                "'<style>url('+t.font_url+')</style>'}}});"
+                "if(JSON.parse(url)!==t.font_url)process.exit(4);")
+        completed = subprocess.run(["node", "-e", code, str(script), str(table_path)],
+                                   env=environment, capture_output=True, text=True, timeout=20)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        unverified = {key: value for key, value in environment.items()
+                      if not key.startswith("FANQIE_FONT_")}
+        bad_font = ("const s=require(process.argv[1]);"
+                    "global.fetch=async()=>({ok:true,arrayBuffer:async()=>Buffer.from('wrong-font')});"
+                    "s.loadVerifiedFontMap().then(t=>process.exit(t?5:0));")
+        rejected = subprocess.run(["node", "-e", bad_font, str(script)], env=unverified,
+                                  capture_output=True, text=True, timeout=20)
+        self.assertEqual(rejected.returncode, 0, rejected.stderr)
+
+    def test_headed_snapshot_keeps_new_font_for_later_mapping(self):
+        font_bytes = b"next-font-version"
+        class FontResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, _size):
+                return font_bytes
+
+        with tempfile.TemporaryDirectory() as td:
+            session = pathlib.Path(td)
+            folder = session / "unresolved" / "female-read" / "0_2_1139"
+            folder.mkdir(parents=True)
+            paths = [folder / f"unresolved-{id}.json" for id in ("1", "2")]
+            for path in paths:
+                path.write_text(json.dumps({"book_id": path.stem.split("-")[-1],
+                                            "font_url": "https://example.com/new.otf",
+                                            "font_verified": False}), encoding="utf-8")
+            with patch("market.collectors.fanqie.urlopen", return_value=FontResponse()) as opened:
+                _enrich_headed_snapshots(session, "female-read", [])
+            self.assertEqual(opened.call_count, 1)
+            self.assertEqual((folder / "rank-font.otf").read_bytes(), font_bytes)
+            for path in paths:
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(saved["font_sha256"], hashlib.sha256(font_bytes).hexdigest())
+                self.assertFalse(saved["font_verified"])
 
     def test_recover_interrupted_job_allows_new_job(self):
         with tempfile.TemporaryDirectory() as td:

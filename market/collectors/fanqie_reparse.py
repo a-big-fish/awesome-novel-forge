@@ -68,12 +68,14 @@ def reparse(work_dir: pathlib.Path, map_path: pathlib.Path = _FONT_MAP_PATH,
         book_id = str(snapshot.get("book_id") or "")
         item = {"book_id": book_id, "snapshot": str(path.resolve())}
         font_file = pathlib.Path(snapshot.get("font_file") or "")
-        if not font_file.is_file():
-            item["reason"] = "诊断快照缺少字体文件"
-            unresolved.append(item)
-            continue
-        actual_hash = hashlib.sha256(font_file.read_bytes()).hexdigest()
-        if actual_hash != snapshot.get("font_sha256") or actual_hash != table["sha256"]:
+        if font_file.is_file():
+            actual_hash = hashlib.sha256(font_file.read_bytes()).hexdigest()
+            verified = actual_hash == snapshot.get("font_sha256") == table["sha256"]
+        else:
+            verified = (snapshot.get("font_verified") is True
+                        and snapshot.get("font_sha256") == table["sha256"]
+                        and snapshot.get("font_url") == table.get("font_url"))
+        if not verified:
             item["reason"] = "快照字体与对照表版本不符"
             unresolved.append(item)
             continue

@@ -20,11 +20,49 @@
 
 const fs = require("fs");
 const path = require("path");
+const zlib = require("zlib");
+const crypto = require("crypto");
 const { ab, sleep, evalJSONBase64, scrollLoad, getArg, localDateStamp, runCli } = require("./cdp-utils");
 
 // 一次详情请求的并发批大小。番茄详情页用同步 XHR 拉取，批太大会撞上
 // cdp-utils 里 ab() 的 20s 超时；超时会显式失败，这里分批是为了避免整个题材被中断。
 const DETAIL_CHUNK = 5;
+
+async function loadVerifiedFontMap() {
+  const mapFile = process.env.FANQIE_FONT_MAP_FILE ||
+    path.resolve(__dirname, "../../../../../market/collectors/fanqie_font_map.json");
+  try {
+    const table = JSON.parse(fs.readFileSync(mapFile, "utf8"));
+    if (process.env.FANQIE_FONT_MAP_VERIFIED === "1" &&
+        table.sha256 === process.env.FANQIE_FONT_SHA256) return table;
+    const response = await fetch(table.font_url, { signal: AbortSignal.timeout(25000) });
+    if (!response.ok) throw new Error(`字体 HTTP ${response.status}`);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!bytes.length || bytes.length > 1024 * 1024) throw new Error("字体正文为空或超过 1 MiB");
+    const actual = crypto.createHash("sha256").update(bytes).digest("hex");
+    if (actual !== table.sha256) throw new Error(`字体 SHA-256 已变化：${actual}`);
+    return table;
+  } catch (error) {
+    console.error(`  ⚠ 字体对照表未启用：${error.message}`);
+    return null;
+  }
+}
+
+function decodeRankText(raw, table) {
+  if (!table || !raw) return "";
+  let result = "";
+  for (const char of String(raw)) {
+    const code = char.codePointAt(0);
+    if (code >= 0xe000 && code <= 0xf8ff) {
+      const mapped = table.mapping[code.toString(16).padStart(4, "0")];
+      if (!mapped) return "";
+      result += mapped;
+    } else {
+      result += char;
+    }
+  }
+  return result.trim();
+}
 
 // ---------------------------------------------------------------------------
 // 页面提取
@@ -36,6 +74,18 @@ function probePage(port) {
     port,
     "JSON.stringify({host:location.host,hasState:!!window.__INITIAL_STATE__})"
   );
+}
+
+function openRankPage(port, url) {
+  let lastError;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try { return ab(port, "open", url); }
+    catch (error) {
+      lastError = error;
+      if (attempt < 3) sleep(1000 * attempt);
+    }
+  }
+  throw lastError;
 }
 
 /** 构建：提取侧边菜单品类链接的浏览器 JS */
@@ -88,6 +138,9 @@ function buildBookListJS() {
     }
     return list.map(function(b){return {
       bookId:String(b.bookId||b.book_id||''),
+      rank_title:b.bookName||'',
+      rank_author:b.author||'',
+      rank_abstract:b.abstract||'',
       read_count:b.read_count||b.readCount||b.read||'',
       wordNumber:b.wordNumber||b.word_number||b.wordCount||'',
       creationStatus:(b.creationStatus!=null?b.creationStatus:(b.creation_status!=null?b.creation_status:b.status)),
@@ -100,6 +153,15 @@ function buildBookListJS() {
 function extractBookList(port) {
   const list = evalJSONBase64(port, buildBookListJS());
   return Array.isArray(list) ? list : [];
+}
+
+function buildFontUrlJS() {
+  return String.raw`JSON.stringify((document.documentElement.outerHTML.match(/https?:\/\/[^\s"'<>]+\.otf/)||[])[0]||'')`;
+}
+
+function extractFontUrl(port) {
+  try { return evalJSONBase64(port, buildFontUrlJS()) || ""; }
+  catch { return ""; }
 }
 
 /**
@@ -149,7 +211,8 @@ function buildDetailJS(ids) {
         var tags='';
         var bm=(abs||desc||'').match(/[【\\[]([^】\\]]{2,40})[】\\]]/);
         if(bm){tags=bm[1].split(/[+、,\\/\\s]+/).filter(Boolean).slice(0,6).join('、');}
-        map[id]={title:title,author:author,desc:desc,category:category,tags:tags};
+        map[id]={title:title,author:author,desc:desc,category:category,tags:tags,
+          http_status:x.status,body_length:h.length};
       }catch(e){
         map[id]={title:'',author:'',desc:'',category:'',tags:'',err:String(e&&e.message||e)};
       }
@@ -247,7 +310,7 @@ function typeLabel(t) {
   return t === "2" ? "阅读榜" : "新书榜";
 }
 
-function scrapeChannel(ch, type) {
+function scrapeChannel(ch, type, filename, verifiedFontTable) {
   const chLabel = channelLabel(ch);
   const tyLabel = typeLabel(type);
   console.log(`\n→ 采集 ${chLabel}${tyLabel}...`);
@@ -257,7 +320,7 @@ function scrapeChannel(ch, type) {
   // 用已知品类 ID 作为入口，确保菜单只显示当前频道/类型的品类
   const initCatId = ch === "1" ? "1141" : "1139"; // 男频:西方奇幻 / 女频:古风世情
   const initUrl = `https://fanqienovel.com/rank/${ch}_${type}_${initCatId}`;
-  ab(PORT, "open", initUrl);
+  openRankPage(PORT, initUrl);
   sleep(3000);
 
   // 连通性自检：把"静默写出一堆 bookId"变成可操作的报错
@@ -309,6 +372,7 @@ function scrapeChannel(ch, type) {
 
   let totalBooks = 0;
   let resolvedTitles = 0;
+  let unresolvedTitles = 0;
   const bodyLines = [];
 
   for (let ci = 0; ci < categories.length; ci++) {
@@ -317,7 +381,7 @@ function scrapeChannel(ch, type) {
     progress(ch, type, { current_category: cat.name });
 
     try {
-      ab(PORT, "open", `https://fanqienovel.com${cat.href}`);
+      openRankPage(PORT, `https://fanqienovel.com${cat.href}`);
       sleep(2500);
       scrollLoad(PORT, 2);
 
@@ -327,6 +391,13 @@ function scrapeChannel(ch, type) {
         continue;
       }
       if (books.length > TOP) books = books.slice(0, TOP);
+      const rankUrl = `https://fanqienovel.com${cat.href}`;
+      const pageFontUrl = extractFontUrl(PORT);
+      const activeFontTable = verifiedFontTable && pageFontUrl === verifiedFontTable.font_url
+        ? verifiedFontTable : null;
+      let pageCaptureAttempted = false;
+      let pageSnapshotFile = "";
+      let pageCaptureError = "";
 
       // 分批解码真实书名/作者/简介/题材/评分/标签
       const bookIds = books.map((b) => String(b.bookId));
@@ -338,15 +409,53 @@ function scrapeChannel(ch, type) {
         const b = books[i];
         const info = details[String(b.bookId)] || {};
         totalBooks++;
-        const resolved = !!info.title;
+        if (!info.title) {
+          const cause = info.err || (info.body_length === 0
+            ? `响应正文为空 (HTTP ${info.http_status == null ? "未知" : info.http_status})`
+            : `详情页缺少明文书名 (HTTP ${info.http_status == null ? "未知" : info.http_status}, 正文 ${info.body_length || 0} 字符)`);
+          console.error(`  [fanqie] ${chLabel}${tyLabel}/${cat.name} 详情采集失败 bookId=${b.bookId}: ${cause}`);
+        }
+        const title = info.title || decodeRankText(b.rank_title, activeFontTable);
+        const author = info.author || decodeRankText(b.rank_author, activeFontTable) || "未知";
+        const rawDesc = info.desc || decodeRankText(b.rank_abstract, activeFontTable);
+        const resolved = !!title;
         if (resolved) resolvedTitles++;
-
-        const title = info.title || "（标题待解析）";
-        const author = info.author || "未知";
+        else {
+          unresolvedTitles++;
+          const categoryKey = path.basename(cat.href).replace(/[^0-9A-Za-z_-]/g, "_");
+          const folder = path.join(OUTDIR, "unresolved", boardKey(ch, type), categoryKey);
+          fs.mkdirSync(folder, { recursive: true });
+          if (!pageCaptureAttempted) {
+            pageCaptureAttempted = true;
+            try {
+              const html = evalJSONBase64(PORT, "JSON.stringify(document.documentElement.outerHTML)");
+              pageSnapshotFile = path.join(folder, "rank-page.html.gz");
+              fs.writeFileSync(pageSnapshotFile, zlib.gzipSync(String(html)));
+            } catch (error) {
+              pageCaptureError = String(error && error.message || error);
+            }
+          }
+          const snapshot = path.join(folder, `unresolved-${b.bookId}.json`);
+          fs.writeFileSync(snapshot, JSON.stringify({
+            captured_at: new Date().toISOString(), board: boardKey(ch, type), category: cat.name,
+            rank_url: rankUrl, book_id: b.bookId, rank_title: b.rank_title,
+            rank_record: { bookName: b.rank_title, author: b.rank_author, abstract: b.rank_abstract },
+            detail_error: info.err || "", detail_http_status: info.http_status || null,
+            detail_body_length: info.body_length || 0,
+            font_url: pageFontUrl, font_sha256: activeFontTable ? activeFontTable.sha256 : "",
+            font_verified: !!activeFontTable,
+            decode_error: !activeFontTable ? "字体未通过校验或与当前榜单不符" : "对照表未覆盖书名字符",
+            rank_page_file: pageSnapshotFile, rank_page_capture_error: pageCaptureError,
+            fact_file: path.join(OUTDIR, filename),
+          }, null, 2), "utf8");
+          console.error(`  [fanqie] ${chLabel}${tyLabel}/${cat.name} 标题未解析 bookId=${b.bookId}；诊断快照=${snapshot}`);
+        }
         const category = info.category || b.category || "";
         const catSeg = category ? ` · ${category}` : "";
 
-        bodyLines.push(`### #${i + 1} ${title}`);
+        bodyLines.push(`### #${i + 1} ${title || "（标题待解析）"}`);
+        if (title && !info.title) bodyLines.push("**标题来源：** 榜单字体对照表（详情页不可用）");
+        if (!title) bodyLines.push(`**标题诊断快照：** ${path.join("unresolved", boardKey(ch, type), path.basename(cat.href), `unresolved-${b.bookId}.json`)}`);
         bodyLines.push(
           `*${author}${catSeg} · ${fmtStatus(b.creationStatus)} · ${fmtReads(b.read_count)} 在读 · ${fmtWords(b.wordNumber)}字*`
         );
@@ -354,7 +463,7 @@ function scrapeChannel(ch, type) {
         bodyLines.push(`**最新更新：** ${b.lastChapterTitle || "未知"}`);
         bodyLines.push(`**bookId：** ${b.bookId}`);
         bodyLines.push(`[作品页](https://fanqienovel.com/page/${b.bookId})`);
-        const desc = cleanDesc(info.desc);
+        const desc = cleanDesc(rawDesc);
         if (desc) {
           bodyLines.push("");
           bodyLines.push("**简介**");
@@ -383,6 +492,7 @@ function scrapeChannel(ch, type) {
       : "[OK]";
   lines.splice(5, 0,
     `- 标题解析：成功 ${resolvedTitles} / 共 ${totalBooks}`,
+    `- 标题待处理快照：${unresolvedTitles}`,
     `- 数据质量：${quality}`
   );
 
@@ -403,7 +513,7 @@ function scrapeChannel(ch, type) {
   return lines.concat(bodyLines).join("\n");
 }
 
-function main() {
+async function main() {
   if (!["0", "1", "all"].includes(CHANNEL)) {
     throw new Error(`未知 --channel: ${CHANNEL}`);
   }
@@ -412,24 +522,27 @@ function main() {
   }
   const channels = CHANNEL === "all" ? ["1", "0"] : [CHANNEL];
   const types = TYPE === "all" ? ["2", "1"] : [TYPE];
+  const verifiedFontTable = await loadVerifiedFontMap();
   let written = 0;
+  const failures = [];
 
   for (const ch of channels) {
     for (const ty of types) {
       try {
-        const content = scrapeChannel(ch, ty);
+        const filename = `番茄${channelLabel(ch)}${typeLabel(ty)}_全题材_${localDateStamp()}.md`;
+        const content = scrapeChannel(ch, ty, filename, verifiedFontTable);
         if (!content) {
           progress(ch, ty, { status: "failed", current_category: "榜单页不可用" });
           continue;
         }
 
-        const filename = `番茄${channelLabel(ch)}${typeLabel(ty)}_全题材_${localDateStamp()}.md`;
         fs.mkdirSync(OUTDIR, { recursive: true });
         const filepath = path.join(OUTDIR, filename);
         fs.writeFileSync(filepath, content, "utf-8");
         written++;
         console.log(`  ✓ 已保存: ${filepath}`);
       } catch (chErr) {
+        failures.push(`${channelLabel(ch)}${typeLabel(ty)}：${chErr && chErr.message ? chErr.message : chErr}`);
         progress(ch, ty, { status: "failed", current_category: "采集失败",
           error: String(chErr && chErr.message ? chErr.message : chErr).slice(0, 250) });
         console.error(
@@ -438,6 +551,7 @@ function main() {
       }
     }
   }
+  if (!written && failures.length) throw new Error(failures.join("；"));
   return written;
 }
 
@@ -450,6 +564,10 @@ module.exports = {
   buildCategoriesJS,
   buildBookListJS,
   buildDetailJS,
+  buildFontUrlJS,
+  loadVerifiedFontMap,
+  decodeRankText,
+  extractFontUrl,
   fmtReads,
   fmtWords,
   fmtStatus,
