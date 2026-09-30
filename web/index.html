@@ -68,8 +68,14 @@ button.primary:disabled{background:transparent;border:1px solid var(--line);colo
 button.ghost{border:1px solid var(--line);background:#fff;color:var(--ink);padding:.55rem 1.2rem;border-radius:4px;cursor:pointer}
 button.danger{border:1px solid rgba(179,64,42,.4);background:rgba(179,64,42,.08);color:var(--red);padding:.55rem 1.2rem;border-radius:4px;cursor:pointer}
 textarea{width:100%;min-height:68px;border:1px solid var(--line);border-radius:5px;padding:.6rem;font:inherit;resize:vertical}
-.settings-shell{display:grid;grid-template-columns:minmax(240px,.75fr) minmax(420px,1.25fr);gap:1px;background:var(--line);border:1px solid var(--line);border-radius:6px;overflow:hidden;max-width:920px}
+.settings-shell{display:grid;grid-template-columns:minmax(210px,.75fr) minmax(400px,1.45fr) minmax(220px,.8fr);gap:1px;background:var(--line);border:1px solid var(--line);border-radius:6px;overflow:hidden;max-width:1220px}
 .settings-note,.settings-form{background:var(--card);padding:1.5rem}
+.settings-mode{background:var(--card);padding:1.5rem;display:grid;gap:.85rem;align-content:start}
+.settings-mode h2{font-size:1.05rem;margin:0}.settings-mode p{font-size:.78rem;color:var(--muted);line-height:1.55;margin:0}
+.settings-mode-option{display:block;border:1px solid var(--line);background:var(--paper);border-radius:5px;padding:.8rem;cursor:pointer}
+.settings-mode-option:has(input:checked){border-color:var(--ink);background:#f3f0e9;box-shadow:inset 3px 0 var(--ink)}
+.settings-mode-option span{display:flex;gap:.55rem;align-items:center;font-weight:600;font-size:.84rem}
+.settings-mode-option small{display:block;margin:.45rem 0 0 1.45rem;color:var(--muted);font-size:.73rem;line-height:1.5}
 .settings-note{background:#282724;color:#f3f0e9;display:flex;flex-direction:column;justify-content:space-between;min-height:380px}
 .settings-note h2{font-size:1.45rem;line-height:1.3}.settings-note p{color:#bbb5aa;font-size:.88rem;max-width:34ch}
 .settings-file{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.76rem;color:#e4a78f;border-top:1px solid #4b4842;padding-top:1rem}
@@ -137,7 +143,9 @@ textarea{width:100%;min-height:68px;border:1px solid var(--line);border-radius:5
 .codex-status.failed .dot{background:var(--red)}
 .codex-status .activity{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .codex-status .meta{flex:0 0 auto;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
-@media(max-width:900px){.grid,.review,.settings-shell{grid-template-columns:1fr}.settings-note{min-height:230px}.market-grid{grid-template-columns:1fr}.market-list,.market-body{max-height:none}.codex-status{padding:.55rem 1rem}.codex-status .meta{display:none}}
+@media(max-width:1000px){.settings-shell{grid-template-columns:1fr 1.5fr}.settings-mode{grid-column:1/-1;grid-row:1}.settings-note{min-height:230px}}
+@media(max-width:900px){.grid,.review{grid-template-columns:1fr}.market-grid{grid-template-columns:1fr}.market-list,.market-body{max-height:none}.codex-status{padding:.55rem 1rem}.codex-status .meta{display:none}}
+@media(max-width:700px){.settings-shell{grid-template-columns:1fr}.settings-mode{grid-column:auto;grid-row:auto}.settings-note{min-height:180px}}
 @media(max-width:1100px){.radar-boards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:600px){.radar-boards{grid-template-columns:1fr}}
 
@@ -291,7 +299,7 @@ function renderModelConfig(force=false){
         <div class="settings-file">${esc(modeState)}<br><br>落盘文件：${esc(c.config_file||'.lllm_config')}<br>API Key 不通过接口回显<br>自定义模式下第 1 个模型为主模型，失败后依次切换</div>
       </div>
       <form class="settings-form" onsubmit="saveModelConfig(event)">
-        <div class="field"><label for="model-base-url">Base URL</label><input id="model-base-url" name="BASEURL" type="url" autocomplete="url" required value="${esc(c.BASEURL||'')}" placeholder="https://api.do.top/v1"><small>例如 https://api.do.top/v1；系统会请求该地址下的 /models。</small></div>
+        <div class="field"><label for="model-base-url">Base URL</label><input id="model-base-url" name="BASEURL" type="url" autocomplete="url" ${c.use_local_codex?'':'required'} value="${esc(c.BASEURL||'')}" placeholder="https://api.do.top/v1"><small>例如 https://api.do.top/v1；系统会请求该地址下的 /models。</small></div>
         <div class="field"><label for="model-api-key">API Key</label><input id="model-api-key" name="APIKEY" type="password" autocomplete="new-password" placeholder="${c.api_key_configured?'留空以保留现有密钥':'输入 API Key'}"><small>${keyState}。保存后输入框会清空。</small></div>
         <div class="field">
           <div class="field-head"><label>请求模型</label><button id="fetch-models" class="ghost" type="button" onclick="fetchModels()">获取模型列表</button></div>
@@ -303,10 +311,25 @@ function renderModelConfig(force=false){
           <datalist id="available-models"></datalist>
           <small id="model-fetch-state">按从上到下的顺序请求：第 1 个是主模型；运行失败时自动尝试下一个。模型 ID 可手填，也可从获取到的列表中选择。</small>
         </div>
-        <div class="settings-actions"><span id="model-config-state" class="config-state">${c.use_local_codex?'未保存完整自定义配置时，任务自动使用本机 Codex CLI':'配置只对新启动的任务生效'}</span><div style="display:flex;gap:.6rem"><button class="ghost" type="button" onclick="resetModelConfig()">重置为默认</button><button id="save-model-config" class="primary" type="submit">保存配置</button></div></div>
+        <div class="settings-actions"><span id="model-config-state" class="config-state">当前选择只对新启动的任务生效</span><div style="display:flex;gap:.6rem"><button class="ghost" type="button" onclick="resetModelConfig()">清除网关配置</button><button id="save-model-config" class="primary" type="submit">保存配置与选择</button></div></div>
       </form>
+      <aside class="settings-mode" aria-label="任务模型来源">
+        <h2>任务模型来源</h2>
+        <p>选择新任务使用的模型入口。切回本机 CLI 会保留已保存的网关设置。</p>
+        <label class="settings-mode-option"><span><input type="radio" name="model-source" value="local" ${c.use_local_codex?'checked':''} onchange="selectModelSource()"> 本机 Codex CLI</span><small>沿用本机登录、模型和用户配置。</small></label>
+        <label class="settings-mode-option"><span><input type="radio" name="model-source" value="api" ${c.use_local_codex?'':'checked'} onchange="selectModelSource()"> 已配置 API</span><small>使用此页保存的 Base URL、API Key 与模型顺序。</small></label>
+        <p>修改后点击“保存配置与选择”。</p>
+      </aside>
     </div>`;
   MODEL_CONFIG_RENDER_KEY=key;
+}
+
+function selectModelSource(){
+  const local=document.querySelector('input[name="model-source"]:checked')?.value==='local';
+  $('#model-base-url').required=!local;
+  const state=$('#model-config-state');
+  state.className='config-state';
+  state.textContent=local?'待保存：使用本机 Codex CLI':'待保存：使用已配置 API';
 }
 
 function modelRowHtml(model={},index=0){
@@ -326,13 +349,13 @@ async function saveModelConfig(event){
   const button=$('#save-model-config'), state=$('#model-config-state');
   button.disabled=true; state.className='config-state'; state.textContent='正在保存…';
   const models=[...document.querySelectorAll('[data-model-row]')].map(row=>({name:row.querySelector('input[type=text]').value.trim(),context_1m:row.querySelector('[data-model-1m]').checked})).filter(x=>x.name);
-  const payload={BASEURL:$('#model-base-url').value,APIKEY:$('#model-api-key').value,MODELS:models};
+  const payload={BASEURL:$('#model-base-url').value,APIKEY:$('#model-api-key').value,MODELS:models,USE_LOCAL_CODEX:document.querySelector('input[name="model-source"]:checked')?.value==='local'};
   try{
     const res=await fetch('/api/model-config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     const data=await res.json();
     if(!res.ok) throw new Error(data.error||'保存失败');
     MODEL_CONFIG=data.config; renderModelConfig(true);
-    const saved=$('#model-config-state'); saved.className='config-state ok'; saved.textContent='已保存，新任务将使用这组配置';
+    const saved=$('#model-config-state'); saved.className='config-state ok'; saved.textContent=data.config.use_local_codex?'已保存：新任务使用本机 Codex CLI':'已保存：新任务使用已配置 API';
   }catch(error){
     state.className='config-state error'; state.textContent=error.message;
   }finally{
@@ -341,7 +364,7 @@ async function saveModelConfig(event){
 }
 
 async function resetModelConfig(){
-  if(!confirm('重置后将删除自定义模型网关配置，并恢复使用本机 Codex CLI 的默认配置。继续吗？')) return;
+  if(!confirm('将删除已保存的 API 地址、密钥和模型，并恢复本机 Codex CLI。继续吗？')) return;
   const state=$('#model-config-state'); state.className='config-state'; state.textContent='正在重置…';
   try{
     const res=await fetch('/api/model-config/reset',{method:'POST'});
@@ -379,6 +402,10 @@ async function loadModelConfig(){
 
 let MARKET=[], MARKET_JOBS=[], selectedMarket=null, MARKET_LOADING=false, MARKET_RENDER_KEY='';
 let PLATFORM=[], PLATFORM_JOBS=[], PLATFORM_PROFILES=[], selectedPlatform=null, selectedPlatformProfile='fanqie-long', selectedPlatformCollectorMode='http', selectedPlatformWorkers=2, PLATFORM_RESOURCES=null, PLATFORM_LOADING=false, PLATFORM_OFFLINE=false, PLATFORM_RENDER_KEY='';
+const PLATFORM_RESOURCE_GUIDE={
+  http:{1:{extra:'约 0.20',available:2,source:'#12 完整任务'},2:{extra:'约 0.09',available:2,source:'#15 采集完成，分析中终止'},4:{extra:'约 0.21',available:4,source:'#18 完整任务'}},
+  headed:{1:{extra:'约 0.89',available:3,source:'#13 部分榜单失败后终止'},2:{extra:'约 1.69',available:4,source:'#16 采集完成，分析中终止'},4:{extra:'约 2.12',available:6,source:'#17 采集完成，分析中终止'}}
+};
 
 function inlineMarkdown(s){
   return esc(s).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>');
@@ -583,13 +610,15 @@ function renderPlatform(force=false){
   const resource=PLATFORM_RESOURCES;
   const resourceReady=selectedPlatformWorkers!==4||resource?.ready===true;
   const resourceText=resource?.snapshot?`可用内存 ${resource.snapshot.available_gb} GB · 提交余量 ${resource.snapshot.commit_headroom_gb} GB · CPU ${resource.snapshot.cpu_percent??'—'}% · 工作盘 ${resource.snapshot.disk_free_gb} GB`:'正在读取电脑资源…';
+  const guide=PLATFORM_RESOURCE_GUIDE[selectedPlatformCollectorMode][selectedPlatformWorkers];
+  const resourceGuide=`本机测试：进程树额外私有内存峰值 ${guide.extra} GB（${guide.source}）；建议启动前可用内存至少 ${guide.available} GB。任务还会受其他程序和 Codex 分析阶段影响。`;
   const listScroll=document.querySelector('#platform-scan .market-list')?.scrollTop||0;
   const bodyScroll=document.querySelector('#platform-scan .market-body')?.scrollTop||0;
   const detailsOpen=!!document.querySelector('#platform-scan .radar-run details')?.open;
   $('#platform-scan').innerHTML=`
     <div class="kicker">platform radar</div>
     <div style="display:flex;justify-content:space-between;align-items:end;flex-wrap:wrap;gap:1rem">
-      <div><h1>平台雷达</h1><div class="muted" style="font-size:.84rem">四组榜单默认两组同时采集。前台 Chrome 模式会打开独立窗口供你观察，采集可能更慢；采完后由一次 Codex 分析生成报告。</div>${PLATFORM_OFFLINE?'<div style="color:#a33;margin-top:.45rem">报告服务未连接。请启动 python -m orchestrator.server，页面会自动重连。</div>':''}</div>
+      <div><h1>平台雷达</h1><div class="muted" style="font-size:.84rem">默认快速 HTTP、2 开采集；前台 Chrome 仅供观察与排障。采集结束后由一次 Codex 分析生成报告。</div>${PLATFORM_OFFLINE?'<div style="color:#a33;margin-top:.45rem">报告服务未连接。请启动 python -m orchestrator.server，页面会自动重连。</div>':''}</div>
       <div style="display:flex;align-items:center;flex-wrap:wrap;gap:.7rem">
         <span class="muted" style="font-size:.78rem">${job?marketStatus(job):'暂无任务'}</span>
         <select aria-label="平台策略" ${busy?'disabled':''} onchange="selectedPlatformProfile=this.value;renderPlatform(true)" style="border:1px solid var(--line);background:#fff;padding:.5rem .65rem;border-radius:4px">
@@ -606,7 +635,7 @@ function renderPlatform(force=false){
         ${job&&['queued','running'].includes(job.status)?`<button class="danger" onclick="cancelPlatform(${job.id})">终止任务</button>`:''}
       </div>
     </div>
-    <div class="radar-resource ${selectedPlatformWorkers===4&&!resourceReady?'warn':''}" role="status">${esc(resourceText)}${selectedPlatformWorkers===4?` · ${esc(resource?.reasons?.length?`四开已拒绝：${resource.reasons.join('；')}`:resource?.ready?'四开资源检查通过':'四开资源检查中，暂不可启动')}`:''}</div>
+    <div class="radar-resource ${selectedPlatformWorkers===4&&!resourceReady?'warn':''}" role="status"><strong>资源参考</strong> · ${esc(resourceGuide)}<br>${esc(resourceText)}${selectedPlatformWorkers===4?` · ${esc(resource?.reasons?.length?`四开已拒绝：${resource.reasons.join('；')}`:resource?.ready?'四开资源检查通过':'四开资源检查中，暂不可启动')}`:''}</div>
     ${renderPlatformRun(job)}
     <div class="market-grid">
       <div class="market-list">

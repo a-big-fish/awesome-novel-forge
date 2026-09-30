@@ -73,6 +73,18 @@ class ModelConfigTests(unittest.TestCase):
             save_model_config({"BASEURL": "https://two.example/v1", "APIKEY": "", "MODELNAME": "two"}, path)
             self.assertEqual(load_model_config(path)["APIKEY"], "old-key")
 
+    def test_switch_to_local_preserves_gateway_and_switch_back(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = pathlib.Path(td) / ".lllm_config"
+            save_model_config({"BASEURL": "https://api.example.com/v1", "APIKEY": "secret", "MODELNAME": "model-a"}, path)
+            local = save_model_config({"USE_LOCAL_CODEX": True}, path)
+            self.assertTrue(local["use_local_codex"])
+            self.assertTrue(require_model_config(path)["USE_LOCAL_CODEX"])
+            self.assertEqual(configured_models(require_model_config(path)), ["model-a"])
+            remote = save_model_config({"BASEURL": "", "APIKEY": "", "MODELS": [{"name": "model-a"}], "USE_LOCAL_CODEX": False}, path)
+            self.assertFalse(remote["use_local_codex"])
+            self.assertEqual(load_model_config(path)["APIKEY"], "secret")
+
     def test_invalid_url_is_rejected_and_missing_config_uses_local_codex(self):
         with tempfile.TemporaryDirectory() as td:
             path = pathlib.Path(td) / ".lllm_config"

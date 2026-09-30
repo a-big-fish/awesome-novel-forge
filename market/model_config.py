@@ -85,6 +85,18 @@ def _validate_base_url(value: str) -> str:
 def save_model_config(payload: dict, path: Path | None = None) -> dict:
     target = Path(path or CONFIG_PATH)
     current = load_model_config(target)
+    if payload.get("USE_LOCAL_CODEX") is True:
+        # 切回本机 CLI 时保留网关凭据，方便以后再次启用。
+        value = {**current, "USE_LOCAL_CODEX": True}
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_suffix(target.suffix + ".tmp")
+        temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.chmod(temporary, 0o600)
+        except OSError:
+            pass
+        temporary.replace(target)
+        return public_model_config(value, target)
     base_url = _validate_base_url(str(payload.get("BASEURL", "") or current["BASEURL"]))
     api_key = str(payload.get("APIKEY", "")).strip() or current["APIKEY"]
     if not api_key:
