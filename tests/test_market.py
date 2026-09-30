@@ -18,11 +18,53 @@ from worker.market_runner import (
     validate_report,
     write_user_log,
 )
-from market.collectors.fanqie import collect_fanqie_facts
+from market.collectors.fanqie import _fetch_text, collect_fanqie_facts
 from market.profiles import FANQIE_LONG, FANQIE_SHORT, get_profile
 
 
 class MarketTests(unittest.TestCase):
+    def test_empty_http_response_is_an_error(self):
+        class EmptyResponse:
+            status = 200
+            headers = {"Content-Type": "application/json"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, _size):
+                return b""
+
+        with patch("market.collectors.fanqie.urlopen", return_value=EmptyResponse()):
+            with self.assertRaisesRegex(RuntimeError, "响应正文为空.*HTTP 200.*application/json"):
+                _fetch_text("https://fanqienovel.com/page/123")
+
+    def test_detail_failure_is_written_to_error_log_and_fact_file(self):
+        state = {"rank": {"rankCategoryTypeList": {"female": [{"id": "1139", "name": "古风世情"}]},
+                          "book_list": [{"bookId": "123", "read_count": "100"}]}}
+        page = "<script>window.__INITIAL_STATE__=" + json.dumps(state) + ";</script>"
+        profile = SimpleNamespace(key="fanqie-long", display_name="番茄长篇",
+                                  collector_script=FANQIE_LONG.collector_script,
+                                  collector_args=("--channel", "0", "--type", "2", "--top", "1"))
+
+        def fake_fetch(url, timeout=25):
+            if "/page/" in url:
+                raise RuntimeError("响应正文为空 (HTTP 200, Content-Type: application/json)")
+            return page
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            with patch("market.collectors.fanqie._fetch_text", side_effect=fake_fetch):
+                result = collect_fanqie_facts(profile, root / "work", root / "logs")
+            error_log = (root / "logs" / "collector.stderr.log").read_text(encoding="utf-8")
+            fact = pathlib.Path(result["fact_files"][0]).read_text(encoding="utf-8")
+            self.assertIn("女频阅读榜/古风世情 详情采集失败 bookId=123", error_log)
+            self.assertIn("响应正文为空", error_log)
+            self.assertIn("详情请求失败：1", fact)
+            self.assertIn("详情采集异常：", fact)
+
     def test_recover_interrupted_job_allows_new_job(self):
         with tempfile.TemporaryDirectory() as td:
             db = pathlib.Path(td) / "market.db"

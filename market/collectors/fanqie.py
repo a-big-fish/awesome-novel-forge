@@ -37,6 +37,11 @@ def _fetch_text(url: str, timeout: int = 25) -> str:
     try:
         with urlopen(request, timeout=timeout) as response:
             raw = response.read(4 * 1024 * 1024)
+            if not raw:
+                raise RuntimeError(
+                    f"响应正文为空 (HTTP {response.status}, Content-Type: "
+                    f"{response.headers.get('Content-Type', '未知')}): {url}"
+                )
     except HTTPError as exc:
         raise RuntimeError(f"HTTP {exc.code}: {url}") from exc
     except (URLError, TimeoutError, OSError) as exc:
@@ -106,9 +111,12 @@ def _clean_desc(value: str) -> str:
 
 def _fetch_detail(book_id: str) -> dict:
     page = _fetch_text(f"https://fanqienovel.com/page/{book_id}")
+    title = _json_string_field(page, "bookName")
+    if not title:
+        raise ValueError(f"详情页缺少 bookName: bookId={book_id}")
     abstract = _json_string_field(page, "abstract")
     return {
-        "title": _json_string_field(page, "bookName"),
+        "title": title,
         "author": _json_string_field(page, "author"),
         "desc": abstract,
         "category": _category_from_detail(page),
@@ -285,6 +293,7 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                 total_books = 0
                 resolved_titles = 0
                 category_errors = 0
+                detail_errors = 0
 
                 for index, category in enumerate(categories, start=1):
                     check_cancelled(cancel_event)
@@ -308,6 +317,11 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                                     try:
                                         detail_cache[book_id] = future.result()
                                     except Exception as exc:
+                                        detail_errors += 1
+                                        stderr_lines.append(
+                                            f"[fanqie] {gender}{type_name}/{category['name']} "
+                                            f"详情采集失败 bookId={book_id}: {exc}"
+                                        )
                                         detail_cache[book_id] = {
                                             "title": "",
                                             "author": "",
@@ -352,13 +366,15 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                         lines.extend([f"## {category['name']} — 采集失败", "", f"- 错误：{exc}", "", "---", ""])
                     if on_progress:
                         on_progress(board_key, {"categories_done": index, "books": total_books,
-                                                "titles": resolved_titles, "errors": category_errors})
+                                                "titles": resolved_titles,
+                                                "errors": category_errors + detail_errors})
 
                 ratio = (resolved_titles / total_books) if total_books else 0
                 quality = "[OK]" if ratio >= 0.5 else ("[无数据]" if total_books == 0 else "[标题解析异常]")
                 lines[6:6] = [
                     f"- 标题解析：成功 {resolved_titles} / 共 {total_books}",
                     f"- 数据质量：{quality}",
+                    f"- 详情请求失败：{detail_errors}",
                 ]
                 if total_books < 1:
                     raise RuntimeError("未采集到任何作品")
