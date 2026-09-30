@@ -403,7 +403,7 @@ async function loadModelConfig(){
 let MARKET=[], MARKET_JOBS=[], selectedMarket=null, MARKET_LOADING=false, MARKET_RENDER_KEY='';
 let PLATFORM=[], PLATFORM_JOBS=[], PLATFORM_PROFILES=[], selectedPlatform=null, selectedPlatformProfile='fanqie-long', selectedPlatformCollectorMode='http', selectedPlatformWorkers=2, PLATFORM_RESOURCES=null, PLATFORM_LOADING=false, PLATFORM_OFFLINE=false, PLATFORM_RENDER_KEY='';
 const PLATFORM_RESOURCE_GUIDE={
-  http:{1:{extra:'约 0.20',available:2,source:'#12 完整任务'},2:{extra:'约 0.09',available:2,source:'#15 采集完成，分析中终止'},4:{extra:'约 0.21',available:4,source:'#18 完整任务'}},
+  http:{1:{extra:'约 0.20',available:2,source:'#12 完整任务'},2:{extra:'约 0.09',available:2,source:'#15 采集完成，分析中终止'},4:{extra:'约 0.26',available:4,source:'#18 长篇、#19 短篇完整任务的较高值'}},
   headed:{1:{extra:'约 0.89',available:3,source:'#13 部分榜单失败后终止'},2:{extra:'约 1.69',available:4,source:'#16 采集完成，分析中终止'},4:{extra:'约 2.12',available:6,source:'#17 采集完成，分析中终止'}}
 };
 
@@ -611,7 +611,8 @@ function renderPlatform(force=false){
   const resourceReady=selectedPlatformWorkers!==4||resource?.ready===true;
   const resourceText=resource?.snapshot?`可用内存 ${resource.snapshot.available_gb} GB · 提交余量 ${resource.snapshot.commit_headroom_gb} GB · CPU ${resource.snapshot.cpu_percent??'—'}% · 工作盘 ${resource.snapshot.disk_free_gb} GB`:'正在读取电脑资源…';
   const guide=PLATFORM_RESOURCE_GUIDE[selectedPlatformCollectorMode][selectedPlatformWorkers];
-  const resourceGuide=`本机测试：进程树额外私有内存峰值 ${guide.extra} GB（${guide.source}）；建议启动前可用内存至少 ${guide.available} GB。任务还会受其他程序和 Codex 分析阶段影响。`;
+  const durationGuide=selectedPlatformCollectorMode==='http'&&selectedPlatformWorkers===4?`本机单次完整任务：${selectedPlatformProfile==='fanqie-short'?'短篇 29 分 34 秒':'长篇 8 分 38 秒'}，仅供参考。`:'';
+  const resourceGuide=`本机测试：进程树额外私有内存峰值 ${guide.extra} GB（${guide.source}）；建议启动前可用内存至少 ${guide.available} GB。${durationGuide}任务还会受其他程序和 Codex 分析阶段影响。`;
   const listScroll=document.querySelector('#platform-scan .market-list')?.scrollTop||0;
   const bodyScroll=document.querySelector('#platform-scan .market-body')?.scrollTop||0;
   const detailsOpen=!!document.querySelector('#platform-scan .radar-run details')?.open;
