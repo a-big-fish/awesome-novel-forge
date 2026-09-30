@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 import os
 import json
+import gzip
+import hashlib
 import pathlib
 import tempfile
 import threading
@@ -19,6 +21,7 @@ from worker.market_runner import (
     write_user_log,
 )
 from market.collectors.fanqie import _decode_rank_title, _fetch_text, _load_rank_font_map, collect_fanqie_facts
+from market.collectors.fanqie_reparse import reparse
 from market.profiles import FANQIE_LONG, FANQIE_SHORT, get_profile
 
 
@@ -132,6 +135,60 @@ class MarketTests(unittest.TestCase):
             self.assertIn("**标题来源：** 榜单字体对照表", fact)
             self.assertIn("**详情采集异常：** 响应正文为空", fact)
             self.assertIn("标题解析：成功 1 / 共 1", fact)
+
+    def test_unresolved_title_snapshot_can_be_reparsed_offline(self):
+        font_bytes = b"font-version-for-test"
+        font_url = "https://lf6-awef.bytetos.com/obj/awesome-font/c/dc027189e0ba4cd.otf"
+        state = {"rank": {"rankCategoryTypeList": {"female": [{"id": "1139", "name": "古风世情"}]},
+                          "book_list": [{"bookId": "123", "bookName": "\ue547", "author": "\ue52a",
+                                         "abstract": "\ue41e"}]}}
+        page = f'<link href="{font_url}"><script>window.__INITIAL_STATE__=' + json.dumps(state) + ';</script>'
+        profile = SimpleNamespace(key="fanqie-long", display_name="番茄长篇",
+                                  collector_script=FANQIE_LONG.collector_script,
+                                  collector_args=("--channel", "0", "--type", "2", "--top", "1"))
+
+        class FontResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, _size):
+                return font_bytes
+
+        def fake_fetch(url, timeout=25):
+            if "/page/" in url:
+                raise RuntimeError("HTTP 200 空正文")
+            return page
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            work = root / "work"
+            with patch("market.collectors.fanqie._fetch_text", side_effect=fake_fetch), \
+                 patch("market.collectors.fanqie._load_rank_font_map", side_effect=ValueError("字体版本待建表")), \
+                 patch("market.collectors.fanqie.urlopen", return_value=FontResponse()):
+                manifest = collect_fanqie_facts(profile, work, root / "logs")
+            self.assertEqual(len(manifest["diagnostic_files"]), 1)
+            snapshot = json.loads(pathlib.Path(manifest["diagnostic_files"][0]).read_text(encoding="utf-8"))
+            self.assertEqual(snapshot["rank_record"]["bookName"], "\ue547")
+            self.assertEqual(snapshot["font_sha256"], hashlib.sha256(font_bytes).hexdigest())
+            with gzip.open(snapshot["rank_page_file"], "rt", encoding="utf-8") as source:
+                self.assertEqual(source.read(), page)
+            fact_path = pathlib.Path(manifest["fact_files"][0])
+            self.assertIn("（标题待解析）", fact_path.read_text(encoding="utf-8"))
+            map_path = root / "new-font-map.json"
+            map_path.write_text(json.dumps({"sha256": snapshot["font_sha256"],
+                                            "mapping": {"e547": "她", "e52a": "不", "e41e": "是"}}),
+                                encoding="utf-8")
+            result = reparse(work, map_path, apply=True)
+            self.assertEqual(result["resolved"][0]["title"], "她")
+            self.assertEqual(result["resolved"][0]["updated_headings"], 1)
+            updated = fact_path.read_text(encoding="utf-8")
+            self.assertIn("### #1 她", updated)
+            self.assertIn("标题解析：成功 1 / 共 1", updated)
+            self.assertIn("标题待处理快照：0", updated)
+            self.assertTrue(fact_path.with_suffix(".md.before-reparse.bak").exists())
 
     def test_recover_interrupted_job_allows_new_job(self):
         with tempfile.TemporaryDirectory() as td:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html as html_lib
 import hashlib
+import gzip
 import json
 import os
 import pathlib
@@ -59,6 +60,64 @@ def _decode_rank_title(value: str, font_map: dict[str, str]) -> str:
         else:
             decoded.append(char)
     return "".join(decoded).strip()
+
+
+def _write_unresolved_snapshot(raw_dir: pathlib.Path, board_key: str, category: dict,
+                               rank_url: str, page: str, book: dict, detail: dict,
+                               decode_error: str, fact_file: pathlib.Path) -> pathlib.Path:
+    """保留失败时的榜单原文和字体，供离线重解析；同一题材只保存一份页面。"""
+    folder = raw_dir / "unresolved" / f"{board_key}-{category['id']}"
+    folder.mkdir(parents=True, exist_ok=True)
+    page_path = folder / "rank-page.html.gz"
+    if not page_path.exists():
+        with gzip.open(page_path, "wt", encoding="utf-8") as output:
+            output.write(page)
+
+    font_url = _rank_font_url(page)
+    font_path = folder / "rank-font.otf"
+    font_error_path = folder / "rank-font-error.txt"
+    font_hash = ""
+    font_error = ""
+    if font_url:
+        try:
+            if font_error_path.exists() and not font_path.exists():
+                font_error = font_error_path.read_text(encoding="utf-8")
+            elif not font_path.exists():
+                request = Request(font_url, headers={"User-Agent": USER_AGENT})
+                with urlopen(request, timeout=25) as response:
+                    font_bytes = response.read(1024 * 1024 + 1)
+                if not font_bytes:
+                    raise ValueError("字体响应正文为空，未保存")
+                if len(font_bytes) > 1024 * 1024:
+                    raise ValueError("字体文件超过 1 MiB，未保存")
+                font_path.write_bytes(font_bytes)
+            if font_path.exists():
+                font_hash = hashlib.sha256(font_path.read_bytes()).hexdigest()
+        except Exception as exc:
+            font_error = str(exc)
+            font_error_path.write_text(font_error, encoding="utf-8")
+
+    snapshot = folder / f"unresolved-{book['bookId']}.json"
+    snapshot.write_text(json.dumps({
+        "captured_at": datetime.now().astimezone().isoformat(),
+        "board": board_key,
+        "category": category,
+        "rank_url": rank_url,
+        "book_id": book["bookId"],
+        "rank_record": book.get("rank_record", {}),
+        "rank_title": book.get("rank_title", ""),
+        "title_private_codes": sorted({f"{ord(char):04x}" for char in book.get("rank_title", "")
+                                       if 0xE000 <= ord(char) <= 0xF8FF}),
+        "detail_error": detail.get("error", ""),
+        "decode_error": decode_error,
+        "font_url": font_url,
+        "font_sha256": font_hash,
+        "font_capture_error": font_error,
+        "rank_page_file": str(page_path.resolve()),
+        "font_file": str(font_path.resolve()) if font_path.exists() else "",
+        "fact_file": str(fact_file.resolve()),
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    return snapshot
 
 
 def _fetch_text(url: str, timeout: int = 25) -> str:
@@ -223,6 +282,7 @@ def _rank_books(state: dict, top: int) -> list[dict]:
                 "rank_title": item.get("bookName") or "",
                 "rank_author": item.get("author") or "",
                 "rank_abstract": item.get("abstract") or "",
+                "rank_record": item,
                 "read_count": item.get("read_count") or item.get("readCount") or "",
                 "wordNumber": item.get("wordNumber") or item.get("word_number") or "",
                 "creationStatus": item.get("creationStatus"),
@@ -334,8 +394,11 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                 ]
                 total_books = 0
                 resolved_titles = 0
+                unresolved_titles = 0
                 category_errors = 0
                 detail_errors = 0
+                stamp = datetime.now().astimezone().strftime("%Y%m%d")
+                fact_path = raw_dir / f"番茄{gender}{type_name}_全题材_{stamp}.md"
 
                 for index, category in enumerate(categories, start=1):
                     check_cancelled(cancel_event)
@@ -354,6 +417,7 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                                 f"[fanqie] {gender}{type_name}/{category['name']} 榜单字体发生变化，标题对照表未启用"
                             )
                         books = _rank_books(state, top)
+                        font_decode_error = "" if category_font_matches else "榜单字体与入口字体地址不一致"
                         lines.extend([f"## {category['name']} — {len(books)} 本", ""])
                         missing_ids = [b["bookId"] for b in books if b["bookId"] not in detail_cache]
                         if missing_ids:
@@ -396,6 +460,7 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                                         font_map = _load_rank_font_map(page)
                                     except Exception as exc:
                                         font_map = {}
+                                        font_decode_error = str(exc)
                                         stderr_lines.append(
                                             f"[fanqie] {gender}{type_name} 榜单字体对照表不可用: {exc}"
                                         )
@@ -407,10 +472,26 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                                 if not abstract:
                                     abstract = _decode_rank_title(book.get("rank_abstract", ""), active_map)
                             if not title:
-                                if book.get("rank_title"):
+                                unresolved_titles += 1
+                                missing_codes = sorted({f"{ord(char):04x}" for char in book.get("rank_title", "")
+                                                        if 0xE000 <= ord(char) <= 0xF8FF
+                                                        and char not in (font_map or {})})
+                                reason = font_decode_error or (
+                                    f"未映射码点：{','.join(missing_codes)}" if missing_codes else "榜单标题为空"
+                                )
+                                try:
+                                    snapshot = _write_unresolved_snapshot(
+                                        raw_dir, board_key, category, url, page, book, detail, reason, fact_path
+                                    )
                                     stderr_lines.append(
                                         f"[fanqie] {gender}{type_name}/{category['name']} "
-                                        f"榜单标题未解析 bookId={book['bookId']}"
+                                        f"榜单标题未解析 bookId={book['bookId']}；诊断快照={snapshot}；原因={reason}"
+                                    )
+                                except Exception as exc:
+                                    snapshot = None
+                                    stderr_lines.append(
+                                        f"[fanqie] {gender}{type_name}/{category['name']} "
+                                        f"榜单标题未解析 bookId={book['bookId']}；快照保存失败={exc}；原因={reason}"
                                     )
                             if title:
                                 resolved_titles += 1
@@ -419,6 +500,8 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                             lines.append(f"### #{pos} {title or '（标题待解析）'}")
                             if title and not detail.get("title"):
                                 lines.append("**标题来源：** 榜单字体对照表（详情页不可用）")
+                            if not title and snapshot:
+                                lines.append(f"**标题诊断快照：** {snapshot}")
                             lines.append(
                                 f"*{author} · {category_name} · {_fmt_status(book['creationStatus'])} · "
                                 f"{_fmt_count(book['read_count'])} 在读 · {_fmt_count(book['wordNumber'])}字*"
@@ -453,13 +536,13 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                 quality = "[OK]" if ratio >= 0.5 else ("[无数据]" if total_books == 0 else "[标题解析异常]")
                 lines[6:6] = [
                     f"- 标题解析：成功 {resolved_titles} / 共 {total_books}",
+                    f"- 标题待处理快照：{unresolved_titles}",
                     f"- 数据质量：{quality}",
                     f"- 详情请求失败：{detail_errors}",
                 ]
                 if total_books < 1:
                     raise RuntimeError("未采集到任何作品")
-                stamp = datetime.now().astimezone().strftime("%Y%m%d")
-                path = raw_dir / f"番茄{gender}{type_name}_全题材_{stamp}.md"
+                path = fact_path
                 path.write_text("\n".join(lines), encoding="utf-8")
                 fact_files.append(str(path.resolve()))
                 stdout_lines.append(f"  ✓ 已保存: {path}")
@@ -742,6 +825,7 @@ def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=
         "return_code": return_code,
         "command": command if run_command is not None else ["internal", "fanqie-cdp-headed" if collector_mode == "headed" else "fanqie-http-ssr"],
         "fact_files": fact_files,
+        "diagnostic_files": sorted(str(path.resolve()) for path in (raw_dir / "unresolved").rglob("unresolved-*.json")),
         "stdout_log": str(stdout_path.resolve()),
         "stderr_log": str(stderr_path.resolve()),
         "error": error or (stderr.strip()[-1500:] if status != "ok" else ""),
