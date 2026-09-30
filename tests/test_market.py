@@ -18,11 +18,44 @@ from worker.market_runner import (
     validate_report,
     write_user_log,
 )
-from market.collectors.fanqie import _fetch_text, collect_fanqie_facts
+from market.collectors.fanqie import _decode_rank_title, _fetch_text, _load_rank_font_map, collect_fanqie_facts
 from market.profiles import FANQIE_LONG, FANQIE_SHORT, get_profile
 
 
 class MarketTests(unittest.TestCase):
+    def test_female_rank_font_decodes_five_seeded_random_books(self):
+        table = json.loads((pathlib.Path(__file__).resolve().parents[1] / "market" / "collectors" /
+                            "fanqie_font_map.json").read_text(encoding="utf-8"))
+        font_map = {chr(int(code, 16)): char for code, char in table["mapping"].items()}
+        # 从 360 个去重女频 bookId 中以 Random(20260930) 固定抽取。
+        samples = {
+            "7660824926907026456": ("\ue547\ue52a\ue41e唯\ue4de\ue4f3宋\ue542\ue542", "她不是唯一的宋太太"),
+            "7654179746627980313": ("综影视：\ue4ff局抽\ue4a0\ue508纸\ue4c2", "综影视：开局抽到小纸人"),
+            "7675675945826520088": ("沙\ue559：\ue53e\ue554\ue50f\ue4c3\ue460\ue460\ue421习啊", "沙海：高中生就好好学习啊"),
+            "7613410424586767385": ("\ue4f0配\ue498\ue52c，罪妻\ue4ff荒养\ue404\ue405\ue522", "发配边关，罪妻开荒养出战神"),
+            "7678605721591630910": ("\ue527\ue531\ue409\ue423\ue52a纯\ue51c：姐姐乖，\ue43f哥哥", "年下男大不纯情：姐姐乖，叫哥哥"),
+        }
+        for book_id, (encoded, expected) in samples.items():
+            with self.subTest(book_id=book_id):
+                self.assertEqual(_decode_rank_title(encoded, font_map), expected)
+        self.assertEqual(_decode_rank_title("\ue000", font_map), "")
+
+    def test_rank_font_map_rejects_changed_font(self):
+        class ChangedFont:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, _size):
+                return b"changed-font"
+
+        page = '<style src="https://lf6-awef.bytetos.com/obj/awesome-font/c/dc027189e0ba4cd.otf">'
+        with patch("market.collectors.fanqie.urlopen", return_value=ChangedFont()):
+            with self.assertRaisesRegex(ValueError, "字体内容已变化"):
+                _load_rank_font_map(page)
+
     def test_empty_http_response_is_an_error(self):
         class EmptyResponse:
             status = 200
@@ -64,6 +97,35 @@ class MarketTests(unittest.TestCase):
             self.assertIn("响应正文为空", error_log)
             self.assertIn("详情请求失败：1", fact)
             self.assertIn("详情采集异常：", fact)
+
+    def test_empty_detail_uses_verified_rank_title(self):
+        encoded = "\ue547\ue52a\ue41e唯\ue4de\ue4f3宋\ue542\ue542"
+        state = {"rank": {"rankCategoryTypeList": {"female": [{"id": "1139", "name": "古风世情"}]},
+                          "book_list": [{"bookId": "7660824926907026456", "bookName": encoded}]}}
+        page = ('<link href="https://lf6-awef.bytetos.com/obj/awesome-font/c/dc027189e0ba4cd.otf">'
+                '<script>window.__INITIAL_STATE__=' + json.dumps(state) + ';</script>')
+        table = json.loads((pathlib.Path(__file__).resolve().parents[1] / "market" / "collectors" /
+                            "fanqie_font_map.json").read_text(encoding="utf-8"))
+        font_map = {chr(int(code, 16)): char for code, char in table["mapping"].items()}
+        profile = SimpleNamespace(key="fanqie-long", display_name="番茄长篇",
+                                  collector_script=FANQIE_LONG.collector_script,
+                                  collector_args=("--channel", "0", "--type", "2", "--top", "1"))
+
+        def fake_fetch(url, timeout=25):
+            if "/page/" in url:
+                raise RuntimeError("响应正文为空 (HTTP 200)")
+            return page
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            with patch("market.collectors.fanqie._fetch_text", side_effect=fake_fetch), \
+                 patch("market.collectors.fanqie._load_rank_font_map", return_value=font_map):
+                result = collect_fanqie_facts(profile, root / "work", root / "logs")
+            fact = pathlib.Path(result["fact_files"][0]).read_text(encoding="utf-8")
+            self.assertIn("### #1 她不是唯一的宋太太", fact)
+            self.assertIn("**标题来源：** 榜单字体对照表", fact)
+            self.assertIn("**详情采集异常：** 响应正文为空", fact)
+            self.assertIn("标题解析：成功 1 / 共 1", fact)
 
     def test_recover_interrupted_job_allows_new_job(self):
         with tempfile.TemporaryDirectory() as td:

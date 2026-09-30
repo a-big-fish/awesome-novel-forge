@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html as html_lib
+import hashlib
 import json
 import os
 import pathlib
@@ -23,6 +24,41 @@ USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0 Safari/537.36"
 )
+
+_FONT_MAP_PATH = pathlib.Path(__file__).with_name("fanqie_font_map.json")
+
+
+def _rank_font_url(page: str) -> str:
+    match = re.search(r"https://[^\s\"']+\.otf", page)
+    return match.group(0) if match else ""
+
+
+def _load_rank_font_map(page: str) -> dict[str, str]:
+    """仅在榜单字体与已核验对照表一致时启用私用区解码。"""
+    font_url = _rank_font_url(page)
+    if not font_url:
+        raise ValueError("榜单页未提供 .otf 字体地址")
+    table = json.loads(_FONT_MAP_PATH.read_text(encoding="utf-8"))
+    if font_url != table["font_url"]:
+        raise ValueError(f"榜单字体地址已变化: {font_url}")
+    request = Request(font_url, headers={"User-Agent": USER_AGENT})
+    with urlopen(request, timeout=25) as response:
+        font_bytes = response.read(1024 * 1024)
+    if hashlib.sha256(font_bytes).hexdigest() != table["sha256"]:
+        raise ValueError("榜单字体内容已变化，对照表未启用")
+    return {chr(int(code, 16)): value for code, value in table["mapping"].items()}
+
+
+def _decode_rank_title(value: str, font_map: dict[str, str]) -> str:
+    decoded = []
+    for char in str(value or ""):
+        if 0xE000 <= ord(char) <= 0xF8FF:
+            if char not in font_map:
+                return ""
+            decoded.append(font_map[char])
+        else:
+            decoded.append(char)
+    return "".join(decoded).strip()
 
 
 def _fetch_text(url: str, timeout: int = 25) -> str:
@@ -184,6 +220,7 @@ def _rank_books(state: dict, top: int) -> list[dict]:
         out.append(
             {
                 "bookId": book_id,
+                "rank_title": item.get("bookName") or "",
                 "read_count": item.get("read_count") or item.get("readCount") or "",
                 "wordNumber": item.get("wordNumber") or item.get("word_number") or "",
                 "creationStatus": item.get("creationStatus"),
@@ -272,7 +309,10 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                 on_event(f"采集{gender}{type_name}：读取题材目录")
             try:
                 seed_url = f"https://fanqienovel.com/rank/{channel}_{rank_type}_{seed_cat}"
-                seed_state = _extract_initial_state(_fetch_text(seed_url))
+                seed_page = _fetch_text(seed_url)
+                seed_state = _extract_initial_state(seed_page)
+                font_url = _rank_font_url(seed_page)
+                font_map = None
                 categories = _rank_categories(seed_state, channel)
                 if not categories:
                     categories = [{"id": seed_cat, "name": "入口题材"}]
@@ -304,7 +344,13 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                         on_progress(board_key, {"current_category": category["name"]})
                     try:
                         url = f"https://fanqienovel.com/rank/{channel}_{rank_type}_{category['id']}"
-                        state = _extract_initial_state(_fetch_text(url))
+                        page = _fetch_text(url)
+                        state = _extract_initial_state(page)
+                        category_font_matches = bool(font_url) and _rank_font_url(page) == font_url
+                        if font_map and not category_font_matches:
+                            stderr_lines.append(
+                                f"[fanqie] {gender}{type_name}/{category['name']} 榜单字体发生变化，标题对照表未启用"
+                            )
                         books = _rank_books(state, top)
                         lines.extend([f"## {category['name']} — {len(books)} 本", ""])
                         missing_ids = [b["bookId"] for b in books if b["bookId"] not in detail_cache]
@@ -335,11 +381,30 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                             detail = detail_cache.get(book["bookId"], {})
                             total_books += 1
                             title = str(detail.get("title") or "").strip()
+                            if not title:
+                                if category_font_matches and font_map is None:
+                                    try:
+                                        font_map = _load_rank_font_map(page)
+                                    except Exception as exc:
+                                        font_map = {}
+                                        stderr_lines.append(
+                                            f"[fanqie] {gender}{type_name} 榜单字体对照表不可用: {exc}"
+                                        )
+                                title = _decode_rank_title(
+                                    book.get("rank_title", ""), font_map if category_font_matches else {}
+                                )
+                                if not title and book.get("rank_title"):
+                                    stderr_lines.append(
+                                        f"[fanqie] {gender}{type_name}/{category['name']} "
+                                        f"榜单标题未解析 bookId={book['bookId']}"
+                                    )
                             if title:
                                 resolved_titles += 1
                             author = str(detail.get("author") or "未知").strip() or "未知"
                             category_name = str(detail.get("category") or category["name"]).strip()
                             lines.append(f"### #{pos} {title or '（标题待解析）'}")
+                            if title and not detail.get("title"):
+                                lines.append("**标题来源：** 榜单字体对照表（详情页不可用）")
                             lines.append(
                                 f"*{author} · {category_name} · {_fmt_status(book['creationStatus'])} · "
                                 f"{_fmt_count(book['read_count'])} 在读 · {_fmt_count(book['wordNumber'])}字*"
