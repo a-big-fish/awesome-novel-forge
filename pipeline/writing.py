@@ -296,7 +296,7 @@ class WritingRunService:
             status = "awaiting_author"
         elif envelope["outcome"] == "blocked":
             status = "blocked"
-        elif envelope["outcome"] == "checkpoint":
+        elif envelope["outcome"] in {"checkpoint", "no_change"}:
             status = "awaiting_gate"
         else:
             status = "check_failed"

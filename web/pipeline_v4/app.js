@@ -19,13 +19,15 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
 
   const consoleState = { seq: 0, timer: null, kind: "", id: "", title: "", running: false };
   let proposalEditors = [];
+  let consolePinned = true;
 
   function renderConsoleLines(data, message = "") {
     const output = $("#task-console-output");
     const lines = data && Array.isArray(data.lines) ? data.lines : [];
     if (lines.length) {
+      const stick = output.scrollHeight - output.scrollTop - output.clientHeight < 24 || consolePinned;
       output.textContent = lines.map((line) => line.text).join("\n");
-      output.scrollTop = output.scrollHeight;
+      if (stick) output.scrollTop = output.scrollHeight;
       const lastCommand = [...lines].reverse().find((line) => line.kind === "command");
       const lastLine = lastCommand || lines[lines.length - 1];
       $("#task-console-command").textContent = (lastCommand ? "最后命令：" : "最近输出：") + lastLine.text.split("\n")[0].slice(0, 220);
@@ -56,10 +58,13 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
     consoleState.kind = kind; consoleState.id = id; consoleState.title = title;
     const panel = $("#task-console");
     panel.hidden = false; panel.classList.add("collapsed");
+    consolePinned = true;
     $("#task-console-title").textContent = title;
     $("#task-console-status").textContent = "已启动，等待真实事件…";
     $("#task-console-command").textContent = "等待真实事件…";
     $("#task-console-progress").removeAttribute("value");
+    $("#task-console-stop").hidden = kind !== "writing";
+    $("#task-console-stop").disabled = false;
     $("#task-console-toggle").textContent = "展开";
     renderConsoleLines(null, "已启动，等待 Codex 输出第一条进度…");
     readTaskConsole(kind, id, consoleState.seq);
@@ -82,6 +87,7 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
     if (sequence !== consoleState.seq) return;
     $("#task-console-progress").value = 100;
     $("#task-console-status").textContent = statusText;
+    $("#task-console-stop").hidden = true;
     $("#task-console").classList.toggle("failed", failed);
   }
 
@@ -1396,6 +1402,7 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
     button.disabled = true;
     try {
       const job = await api("/setup/actions", { method: "POST", body: { action } });
+      localStorage.setItem("penzhen.lastSetupJob", job.id);
       renderSetupJob(job);
       await pollSetupJob(job.id);
     } catch (error) {
@@ -1403,6 +1410,54 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
     } finally {
       button.disabled = false;
     }
+  }
+
+  async function startAllSetup(button) {
+    const status = $("#setup-refresh-status");
+    button.disabled = true;
+    try {
+      const steps = [["node", "install_node"], ["codex", "install_codex"],
+        ["publisher_env", "install_publisher_env"], ["publisher_service", "start_publisher_service"],
+        ["browser", "start_browser"]];
+      const started = [];
+      for (const [component, action] of steps) {
+        const report = await api("/setup/readiness");
+        const state = (report.components || []).find((item) => item.id === component);
+        if (!state || state.ready) continue;
+        status.textContent = `正在按顺序处理：${state.title || component}…`;
+        const job = await api("/setup/actions", { method: "POST", body: { action } });
+        localStorage.setItem("penzhen.lastSetupJob", job.id);
+        renderSetupJob(job); started.push(job.id);
+        const done = await pollSetupJob(job.id);
+        if (done.state !== "succeeded") { status.textContent = `在“${job.label}”停止：${done.message}`; return; }
+        if (action === "install_node") {
+          status.textContent = "Node 已安装，需要重启笔阵服务后继续检查其余环境";
+          return;
+        }
+        if (action === "install_publisher_env") {
+          status.textContent = "发布器环境已准备；下一项启动发布器时自动继续";
+        }
+      }
+      if (!started.length) {
+        const report = await api("/setup/readiness");
+        status.textContent = report.core_ready ? "核心环境已就绪，无需重复安装" : "当前没有可自动执行的缺失项；请按页面说明手动处理";
+      } else {
+        status.textContent = "已按依赖顺序处理完毕；请重新检查环境";
+      }
+      await refreshSetup();
+    } catch (error) {
+      status.textContent = `一键启动失败：${error.message}`;
+    } finally { button.disabled = false; }
+  }
+
+  async function restoreLastSetupJob() {
+    const jobId = localStorage.getItem("penzhen.lastSetupJob");
+    if (!jobId) return;
+    try {
+      const job = await api(`/setup/jobs/${encodeURIComponent(jobId)}`);
+      renderSetupJob(job);
+      if (["queued", "running"].includes(job.state)) await pollSetupJob(job.id);
+    } catch (_) { localStorage.removeItem("penzhen.lastSetupJob"); }
   }
 
   function renderSetupCard(component, info) {
@@ -1574,6 +1629,7 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
   $("#choose-book-parent").addEventListener("click", (event) => runExclusive(event.currentTarget, chooseBookParent));
   $("#new-book-folder").addEventListener("input", updateWorkspacePreview);
   $("#refresh-setup").addEventListener("click", refreshSetup);
+  $("#start-all-setup").addEventListener("click", (event) => startAllSetup(event.currentTarget));
   $("#save-model-config").addEventListener("click", (event) => runExclusive(event.currentTarget, saveModelGateway));
   $("#fetch-model-list").addEventListener("click", (event) => runExclusive(event.currentTarget, fetchModelList));
   $("#refresh-metrics").addEventListener("click", loadMetrics);
@@ -1588,6 +1644,18 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
     clearTimeout(consoleState.timer);
     $("#task-console").hidden = true;
   });
+  $("#task-console-output").addEventListener("scroll", (event) => {
+    const el = event.currentTarget;
+    consolePinned = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+  });
+  $("#task-console-stop").addEventListener("click", async () => {
+    if (consoleState.kind !== "writing" || !consoleState.id) return;
+    const button = $("#task-console-stop"); button.disabled = true;
+    try {
+      await api(`/writing-runs/${consoleState.id}/cancel`, { method: "POST", body: {} });
+      setConsoleStatus("正在终止任务并清理子进程…");
+    } catch (error) { showWritingError(error.message); button.disabled = false; }
+  });
   $("#app-dialog-ok").addEventListener("click", () => {
     const handler = dialogPrimaryHandler; closeAppDialog(); if (handler) handler();
   });
@@ -1599,4 +1667,5 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
   $("#confirm-release").addEventListener("click", (event) => runExclusive(event.currentTarget, confirmRelease));
   load();
   refreshSetup();
+  restoreLastSetupJob();
 })();
