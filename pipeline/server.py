@@ -476,6 +476,7 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                     mode=str(body.get("mode", "")),
                     target_chapters=body.get("target_chapters") or [],
                     request_id=key,
+                    author_guidance=str(body.get("author_guidance", "")),
                 )
                 return self.send_json(run, 201)
             match = re.fullmatch(r"/api/pipeline/writing-runs/([A-Za-z0-9-]+)/execute", parsed.path)

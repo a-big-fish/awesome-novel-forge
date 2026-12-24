@@ -136,6 +136,7 @@ class WritingRunService:
         request_id: str,
         parent_run_id: str | None = None,
         authorization_id: str | None = None,
+        author_guidance: str = "",
     ) -> dict[str, Any]:
         if mode not in {"planning", "drafting", "revision"}:
             raise ValidationError("mode 无效")
@@ -149,6 +150,7 @@ class WritingRunService:
         command_payload = {
             "book_id": book_id, "proposal_id": proposal_id, "mode": mode,
             "target_chapters": target, "parent_run_id": parent_run_id, "authorization_id": authorization_id,
+            "author_guidance": author_guidance.strip(),
         }
         cached = self.store.run_command(request_id, "writing.run.submit", command_payload)
         if cached is not None:
@@ -169,9 +171,10 @@ class WritingRunService:
                     raise ConflictError("本书已有写作任务在进行或排队；请先等待完成或手动取消，避免重复启动 Codex")
                 db.execute(
                     "INSERT INTO writing_runs(id,book_id,proposal_id,mode,target_chapters_json,status,"
-                    "parent_run_id,authorization_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                    "parent_run_id,authorization_id,input_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (identifier, book_id, proposal_id, mode, canonical_json(target), "queued",
-                     parent_run_id, authorization_id, timestamp),
+                     parent_run_id, authorization_id,
+                     canonical_json({"author_guidance": author_guidance.strip()}) if author_guidance.strip() else "{}", timestamp),
                 )
                 db.execute(
                     "INSERT INTO events(book_id,kind,aggregate_type,aggregate_id,actor,payload_json,created_at)"
@@ -194,7 +197,7 @@ class WritingRunService:
         package = self.build_package(run_id, book=book, proposal=proposal, mode=run["mode"], target=run["target_chapters"])
         followup = run.get("input") or {}
         resume_session = followup.get("resume_session_id")
-        if followup:
+        if followup.get("resume_session_id"):
             package = WritingTaskPackage(
                 **{**package.__dict__, "prompt": package.prompt + "\n\n" + "\n".join([
                     "【作者回复／续接说明】",
@@ -203,6 +206,12 @@ class WritingRunService:
                     "仍须遵守原技能停点、范围与最终结果信封契约，不写正文（若本轮是规划），不发布、不自动续下一批。",
                 ])}
             )
+        elif followup.get("author_guidance"):
+            package = WritingTaskPackage(**{**package.__dict__, "prompt": package.prompt + "\n\n" + "\n".join([
+                "【作者对上一轮开书问题的补充要求（新会话，但仍须遵守）】",
+                str(followup.get("author_guidance") or ""),
+                "这是作者明确回答过的偏好，不要重复问同一问题；按此完成本轮规划，仍须遵守停点、范围和最终结果信封契约。",
+            ])})
         try:
             runtime = load_codex_runtime()
         except ValidationError as exc:

@@ -718,6 +718,28 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
     check_failed: "Gate 阻断", awaiting_review: "待你审阅", approved: "已通过", changes_requested: "待续接",
     blocked: "已阻断", failed: "失败", interrupted: "已中断", cancelled: "已取消",
   };
+  function runLabel(run) {
+    if (!run) return "";
+    if (run.status === "check_failed" && String(run.error || "").includes("结果信封")) return "未完成·模型未收尾";
+    return runNames[run.status] || run.status;
+  }
+  function envelopeFailureCount(latest, runs) {
+    let count = 0, current = latest, guard = 0;
+    while (current && guard < 20) {
+      if (String(current.error || "").includes("结果信封")) count += 1;
+      current = runs.find((item) => item.id === current.parent_run_id); guard += 1;
+    }
+    return count;
+  }
+  function priorAuthorReply(latest, runs) {
+    let current = latest, guard = 0;
+    while (current && guard < 20) {
+      const reply = String(current.input?.reply || "").trim();
+      if (reply && !reply.startsWith("请从中断处继续完成")) return reply;
+      current = runs.find((item) => item.id === current.parent_run_id); guard += 1;
+    }
+    return "";
+  }
 
   function showWritingError(message) {
     const panel = $("#writing-error");
@@ -749,11 +771,11 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
           if (index >= 0) detail.writing_runs[index] = run;
           renderWriting();
         }
-        setConsoleStatus(`${runNames[run.status] || run.status} · ${new Date().toLocaleTimeString()}`);
+        setConsoleStatus(`${runLabel(run)} · ${new Date().toLocaleTimeString()}`);
         if (!["queued", "running", "awaiting_gate"].includes(run.status)) break;
       }
       await refreshDetail();
-      await stopTaskConsole(run ? `任务结束：${runNames[run.status] || run.status}` : "任务已结束", Boolean(run && ["failed", "check_failed"].includes(run.status)));
+      await stopTaskConsole(run ? `任务结束：${runLabel(run)}` : "任务已结束", Boolean(run && ["failed", "check_failed"].includes(run.status)));
     })().finally(() => {
       if (monitorState.runId === runId) { monitorState.runId = ""; monitorState.promise = null; }
     });
@@ -807,7 +829,7 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
     const runs = detail.writing_runs || [];
     const latest = runs[0] || null;
     const runMatchesProposal = Boolean(latest && detail.latest_proposal?.status === "confirmed" && detail.latest_proposal.id === latest.proposal_id);
-    $("#writing-status-tag").textContent = latest ? runNames[latest.status] || latest.status : "尚未运行";
+    $("#writing-status-tag").textContent = latest ? runLabel(latest) : "尚未运行";
     const summary = $("#writing-summary");
     const actions = $("#writing-actions");
     actions.replaceChildren();
@@ -856,17 +878,23 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
         if (!runMatchesProposal) {
           summary.append(node("p", "notice error", "这份运行依据的开书建议已不是最新确认版本（最新草稿/确认尚未完成）。为避免用旧 Brief 续写，已禁用续接和重启；请先在开书建议回答并确认最新版本。"));
         } else {
+        const envelopeFailed = latest.status === "check_failed" && String(latest.error || "").includes("结果信封");
+        const failureCount = envelopeFailureCount(latest, runs);
+        const previousReply = priorAuthorReply(latest, runs);
         $("#writing-reply-panel").hidden = false;
-        if (latest.status === "check_failed" && String(latest.error || "").includes("结果信封")) {
-          summary.append(node("p", "gate-help", "这次不是对稿件的 Gate 判定：模型提前停在 needs_author，却没有按约定提供问题，所以结果信封无效。你可以续接原会话让它继续完成，或重新开始本轮；原记录不会被当作完成。"));
+        if (envelopeFailed) {
+          summary.append(node("p", "gate-help", "这次不是对稿件的 Gate 判定：模型提前收尾并返回了 needs_author，却没有附任何具体问题，所以不满足结果信封约定。模型还没有完成规划，也没有写正文。"));
+        }
+        if (failureCount >= 2) {
+          summary.append(node("p", "notice error", `模型已经连续 ${failureCount} 次只汇报进度或无效收尾，没有落盘。继续在同一会话里反复读取可能浪费 token；建议点击“重新开始新任务（清空旧会话）”。`));
         }
         $("#writing-reply").placeholder = latest.status === "changes_requested" ? "填写具体修改要求；会生成续接任务，修改旧稿不会静默覆盖。" :
           latest.status === "check_failed" ? "可填写续接要求，或直接使用默认提示续接原会话。" : "回答机器的问题，或说明继续修改的要求。";
         if (latest.status === "check_failed" && !$("#writing-reply").value.trim()) {
-          $("#writing-reply").value = "请从中断处继续完成本轮任务，不要提前结束，也不要只汇报进度；最终只输出符合给定 schema 的结果信封。";
+          $("#writing-reply").value = `你的上一条结果不符合契约：needs_author 必须附至少一个具体问题；没有问题时不能停问，要直接完成工作。${previousReply ? `作者此前已经明确回复：“${previousReply}”` : "作者已回答此前所有问题。"} 请不要再重复读取相同资料，也不要把进度汇报当作最终结果；现在请按作者要求落盘设定、大纲与前10章细纲，不写正文。若确实缺少无法自行决定的关键选择，必须给出具体问题和选项。`;
         }
         if (latest.session_id) {
-          addAction(actions, "提交回复并续接同一会话", "primary-button", async () => {
+          addAction(actions, "提交回复并续接同一会话", failureCount >= 2 ? "secondary-button" : "primary-button", async () => {
             const reply = $("#writing-reply").value.trim();
             if (!reply) throw new Error("请先填写回复或续接说明");
             const child = await api(`/writing-runs/${latest.id}/followup`, { method: "POST", body: { reply } });
@@ -929,13 +957,16 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
         addAction(actions, "重新启动一个新任务", "secondary-button", async () => {
           const run = await api(`/books/${detail.book.id}/writing-runs`, {
             method: "POST",
-            body: { proposal_id: detail.latest_proposal.id, mode: latest.mode, target_chapters: latest.target_chapters },
+            body: { proposal_id: detail.latest_proposal.id, mode: latest.mode, target_chapters: latest.target_chapters,
+              author_guidance: latest.mode === "planning" ? priorAuthorReply(latest, runs) : "" },
           });
           await executeAndWait(run.id);
         });
       }
       if (["check_failed", "cancelled"].includes(latest.status) && runMatchesProposal) {
-        addAction(actions, "不再续接，重新启动一个新任务", "secondary-button", async () => {
+        const cleanRecommended = envelopeFailureCount(latest, runs) >= 2;
+        addAction(actions, cleanRecommended ? "重新开始新任务（清空旧会话，推荐）" : "不再续接，重新启动一个新任务",
+          cleanRecommended ? "primary-button" : "secondary-button", async () => {
           const run = await api(`/books/${detail.book.id}/writing-runs`, {
             method: "POST",
             body: { proposal_id: detail.latest_proposal.id, mode: latest.mode, target_chapters: latest.target_chapters },
@@ -952,7 +983,7 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
         const row = node("div", "run-history-row");
         const head = node("div", "run-row"); head.style.border = "0"; head.style.padding = "0"; head.style.background = "transparent";
         head.append(node("strong", "", `${run.mode === "planning" ? "开书规划" : `正文第 ${run.target_chapters.join("、")} 章`}`),
-                    node("span", "", runNames[run.status] || run.status));
+        node("span", "", runLabel(run)));
         row.append(head);
         const meta = node("div", "meta");
         const opened = run.started_at || run.created_at;
