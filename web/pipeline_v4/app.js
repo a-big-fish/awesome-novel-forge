@@ -1,9 +1,9 @@
 (() => {
   "use strict";
-  const state = { health: null, overview: null, capabilities: null, session: "", activeBookId: "", bookDetail: null, publisherInfo: null, setup: null, busy: false, marketInfo: undefined, errorCatalog: [], modelsFetchedOnce: false };
+  const state = { health: null, overview: null, capabilities: null, session: "", activeBookId: "", bookDetail: null, publisherInfo: null, setup: null, busy: false, marketInfo: undefined, marketReports: null, marketReportId: "", errorCatalog: [], modelsFetchedOnce: false, reviewRunId: "", reviewBundle: null };
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
-const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议", writing: "创作", review: "审稿", release: "发布资料", system: "系统诊断" };
+const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议", market: "市场风向", writing: "创作", review: "审稿", release: "发布资料", system: "系统诊断" };
 
   function node(tag, className, text) {
     const element = document.createElement(tag);
@@ -180,6 +180,8 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
     if (name === "writing") renderWriting();
     if (name === "release") { renderRelease(); refreshPublisherOverview(); }
     if (name === "system") loadMetrics();
+    if (name === "review") renderReview();
+    if (name === "market") loadMarketReports();
   }
 
   function metricTable(headers, rows) {
@@ -561,6 +563,33 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
     renderMarketReference();
   }
 
+  async function loadMarketReports() {
+    const list = $("#market-report-list");
+    if (!list) return;
+    try {
+      if (!state.marketReports) state.marketReports = (await api("/market/reports")).reports || [];
+      if (!state.marketReportId && state.marketReports.length) state.marketReportId = state.marketReports[0].id;
+      list.replaceChildren();
+      if (!state.marketReports.length) list.append(node("p", "hint", "暂无已落盘的市场报告。"));
+      state.marketReports.forEach((report) => {
+        const button = node("button", `market-report-item ${report.id === state.marketReportId ? "on" : ""}`,
+          `${report.kind} · ${report.period || "报告期未知"} · ${report.title}`);
+        button.type = "button";
+        button.addEventListener("click", () => { state.marketReportId = report.id; loadMarketReports(); });
+        list.append(button);
+      });
+      const report = state.marketReports.find((item) => item.id === state.marketReportId);
+      const body = $("#market-report-body");
+      body.replaceChildren();
+      if (!report) body.append(node("p", "hint", "请选择一份报告。"));
+      else {
+        body.append(node("h3", "", report.title));
+        body.append(node("p", "muted", `${report.kind} · ${report.period || "报告期未知"} · ${Math.round(report.size / 1024)} KB · SHA-256 ${report.sha256.slice(0, 16)}…`));
+        body.append(node("pre", "pre-wrap market-report-content", report.content));
+      }
+    } catch (error) { list.textContent = `市场报告读取失败：${error.message}`; }
+  }
+
   function renderMarketReference() {
     const panel = $("#market-reference-panel");
     const info = state.marketInfo;
@@ -820,6 +849,44 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
     return button;
   }
 
+  async function openReviewRun(runId) {
+    state.reviewRunId = runId;
+    state.reviewBundle = null;
+    showView("review");
+    try {
+      state.reviewBundle = await api(`/writing-runs/${runId}/review-bundle`);
+      renderReview();
+    } catch (error) { showWritingError(error.message); }
+  }
+
+  function renderReview() {
+    const empty = $("#review-empty"), workbench = $("#review-workbench");
+    if (!state.reviewRunId) { empty.hidden = false; workbench.hidden = true; return; }
+    empty.hidden = true; workbench.hidden = false;
+    const bundle = state.reviewBundle;
+    const files = $("#review-artifacts");
+    if (!bundle) { $("#review-heading").textContent = "正在读取规划审阅内容…"; files.replaceChildren(); return; }
+    const planning = bundle.run.mode === "planning";
+    $("#review-heading").textContent = `${bundle.book.title} · ${planning ? "开书规划审阅" : `正文第 ${bundle.run.target_chapters.join("、")} 章审阅`}`;
+    $("#review-meta").textContent = `任务 ${bundle.run.id} · 共 ${bundle.files.length} 个${planning ? "设定/大纲" : "正文"}文件。`;
+    if (!planning) {
+      const last = Math.max(...bundle.run.target_chapters);
+      const next = []; for (let n = last + 1; n <= Math.min(10, last + 3); n += 1) next.push(n);
+      $("#review-approve").textContent = next.length ? `通过本批并继续第 ${next.join("、")} 章` : "确认十章完成并停止";
+      $("#review-revise").textContent = "提交修改意见并退回改稿";
+    } else {
+      $("#review-approve").textContent = "确认规划并授权第 1–3 章";
+      $("#review-revise").textContent = "提交修改意见并退回";
+    }
+    files.replaceChildren();
+    bundle.files.forEach((file, index) => {
+      const details = node("details", "review-file"); if (index < 2) details.open = true;
+      details.append(node("summary", "", `${file.path} · ${file.content.length} 字`), node("pre", "pre-wrap review-content", file.content));
+      files.append(details);
+    });
+    if (!bundle.files.length) files.append(node("p", "hint", "书目录里还没有可显示的大纲/设定文件。"));
+  }
+
   function renderWriting() {
     const detail = state.bookDetail;
     const empty = $("#writing-empty");
@@ -995,8 +1062,16 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
       runs.slice(0, 30).forEach((run) => {
         const row = node("div", "run-history-row");
         const head = node("div", "run-row"); head.style.border = "0"; head.style.padding = "0"; head.style.background = "transparent";
-        head.append(node("strong", "", `${run.mode === "planning" ? "开书规划" : `正文第 ${run.target_chapters.join("、")} 章`}`),
-        node("span", "", runLabel(run)));
+        const titleNode = node("strong", "", `${run.mode === "planning" ? "开书规划" : `正文第 ${run.target_chapters.join("、")} 章`}`);
+        head.append(titleNode);
+        if (run.status === "awaiting_review") {
+          const statusButton = node("button", "ghost-button review-jump", runLabel(run));
+          statusButton.type = "button";
+          statusButton.addEventListener("click", () => openReviewRun(run.id));
+          head.append(statusButton);
+        } else {
+          head.append(node("span", "", runLabel(run)));
+        }
         row.append(head);
         const meta = node("div", "meta");
         const opened = run.started_at || run.created_at;
@@ -1637,7 +1712,7 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
       renderSetupJob(await api(`/setup/jobs/${state.setupJobId}/cancel`, { method: "POST", body: {} }));
     } catch (error) { $("#setup-refresh-status").textContent = `终止失败：${error.message}`; }
   });
-  $("#start-all-setup").addEventListener("click", (event) => startAllSetup(event.currentTarget));
+  $("#start-all-setup").addEventListener("click", (event) => runExclusive(event.currentTarget, () => startAllSetup(event.currentTarget)));
   $("#save-model-config").addEventListener("click", (event) => runExclusive(event.currentTarget, saveModelGateway));
   $("#fetch-model-list").addEventListener("click", (event) => runExclusive(event.currentTarget, fetchModelList));
   $("#refresh-metrics").addEventListener("click", loadMetrics);
@@ -1673,6 +1748,38 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
   $("#generate-proposal").addEventListener("click", generateProposal);
   $("#save-release-draft").addEventListener("click", (event) => runExclusive(event.currentTarget, saveRelease));
   $("#confirm-release").addEventListener("click", (event) => runExclusive(event.currentTarget, confirmRelease));
+  $("#review-approve").addEventListener("click", (event) => runExclusive(event.currentTarget, async () => {
+    try {
+      const id = state.reviewRunId; if (!id) throw new Error("请先从运行历史打开一份待审规划");
+      const bundle = state.reviewBundle;
+      if (bundle.run.mode === "planning") {
+        await api(`/writing-runs/${id}/review`, { method: "POST", body: { decision: "approved", authority: "manual", reason: "作者在审稿模块确认规划，授权首批正文" } });
+        const child = await api(`/writing-runs/${id}/start-drafting`, { method: "POST", body: { target_chapters: [1, 2, 3] } });
+        await refreshDetail(); state.reviewRunId = ""; showView("writing"); await executeAndWait(child.id);
+      } else {
+        const last = Math.max(...bundle.run.target_chapters);
+        const remaining = 10 - last; const next = [];
+        for (let n = last + 1; n <= Math.min(10, last + Math.min(3, remaining)); n += 1) next.push(n);
+        let authorizationId = bundle.run.authorization_id || null;
+        if (next.length && !authorizationId) {
+          const auth = await api(`/books/${bundle.book.id}/continue-authorizations`, { method: "POST", body: { max_total_chapters: 10, max_batch_chapters: 3 } });
+          authorizationId = auth.id;
+        }
+        const reviewed = await api(`/writing-runs/${id}/review`, { method: "POST", body: { decision: "approved", authority: "manual", authorization_id: authorizationId, next_chapters: next, reason: "作者在审稿模块确认本批正文" } });
+        await refreshDetail(); state.reviewRunId = ""; showView("writing");
+        if (reviewed.next_run_id) await executeAndWait(reviewed.next_run_id); else renderWriting();
+      }
+    } catch (error) { $("#review-error").textContent = `操作失败：${error.message}`; }
+  }));
+  $("#review-revise").addEventListener("click", (event) => runExclusive(event.currentTarget, async () => {
+    try {
+      const id = state.reviewRunId; if (!id) throw new Error("请先从运行历史打开一份待审规划");
+      const reason = $("#review-note").value.trim(); if (!reason) throw new Error("请先填写具体修改意见");
+      await api(`/writing-runs/${id}/review`, { method: "POST", body: { decision: "changes_requested", authority: "manual", reason } });
+      const child = await api(`/writing-runs/${id}/followup`, { method: "POST", body: { reply: `按作者审阅意见修改：${reason}` } });
+      await refreshDetail(); $("#review-note").value = ""; state.reviewRunId = ""; showView("writing"); await executeAndWait(child.id);
+    } catch (error) { $("#review-error").textContent = `操作失败：${error.message}`; }
+  }));
   load();
   refreshSetup();
   restoreLastSetupJob();

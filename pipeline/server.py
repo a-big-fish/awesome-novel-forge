@@ -26,7 +26,7 @@ from .authorizations import ContinueAuthorizationService
 from .author_verify import AuthorPreviewVerifier
 from .console import read_console
 from .gates import project_writing_gate
-from .market_context import ReportMarketContextProvider
+from .market_context import ReportMarketContextProvider, market_report_library
 from .metrics import RequestMetrics, metrics_report
 from .proposals import CodexProposalGenerator, ProposalGenerationError, ProposalService
 from .publishing import PublishingBridge
@@ -307,6 +307,28 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                 return self.send_json(self.server.writing_service.get(match.group(1)))
             except PipelineError as exc:
                 return self._send_error(exc)
+        match = re.fullmatch(r"/api/pipeline/writing-runs/([A-Za-z0-9-]+)/review-bundle", parsed.path)
+        if match:
+            try:
+                run = self.server.writing_service.get(match.group(1))
+                proposal = self.server.proposal_service.get(run["proposal_id"])
+                latest = self.server.proposal_service.latest(run["book_id"])
+                if run["status"] != "awaiting_review" or proposal["status"] != "confirmed" or not latest or latest["id"] != proposal["id"]:
+                    raise ConflictError("这份规划不是当前最新确认版本下的待审规划，不能审阅")
+                book = self.server.store.get_book(run["book_id"])
+                base = pathlib.Path(book["directory"]).resolve()
+                if self.server.remote_policy: self.server.remote_policy.ensure_existing_book(base)
+                files = []
+                folders = ("设定", "大纲") if run["mode"] == "planning" else ("正文",)
+                for folder in folders:
+                    for path in sorted((base / folder).rglob("*.md"))[:40]:
+                        if path.is_file():
+                            files.append({"path": path.relative_to(base).as_posix(), "content": path.read_text(encoding="utf-8", errors="replace")[:120000]})
+                return self.send_json({"run": {"id": run["id"], "mode": run["mode"], "status": run["status"], "proposal_id": run["proposal_id"],
+                                               "target_chapters": run["target_chapters"], "authorization_id": run.get("authorization_id")},
+                                       "book": {"id": book["id"], "title": book["title"]}, "files": files})
+            except (PipelineError, OSError) as exc:
+                return self._send_error(exc if isinstance(exc, PipelineError) else ConflictError(f"无法读取规划文件：{exc}"))
         match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/publisher", parsed.path)
         if match:
             try:
@@ -320,6 +342,8 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/pipeline/market/reference":
             reference = self.server.market_context_provider.latest()
             return self.send_json({"available": reference is not None, "reference": reference})
+        if parsed.path == "/api/pipeline/market/reports":
+            return self.send_json({"reports": market_report_library()})
         match = re.fullmatch(r"/api/pipeline/consoles/(proposal|writing|release)/([A-Za-z0-9._-]+)", parsed.path)
         if match:
             kind, identifier = match.group(1), match.group(2)

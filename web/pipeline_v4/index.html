@@ -17,10 +17,11 @@
         <button class="nav-item active" data-view="setup"><span>00</span>启动准备</button>
         <button class="nav-item" data-view="desk"><span>01</span>书桌</button>
         <button class="nav-item" data-view="proposal"><span>02</span>开书建议 <em>P1</em></button>
-        <button class="nav-item" data-view="writing"><span>03</span>创作 <em>P2</em></button>
-        <button class="nav-item" data-view="review"><span>04</span>审稿 <em>预留</em></button>
-        <button class="nav-item" data-view="release"><span>05</span>发布资料 <em>P3</em></button>
-        <button class="nav-item" data-view="system"><span>06</span>系统诊断</button>
+        <button class="nav-item" data-view="market"><span>03</span>市场风向</button>
+        <button class="nav-item" data-view="writing"><span>04</span>创作 <em>P2</em></button>
+        <button class="nav-item" data-view="review"><span>05</span>审稿 <em>初版</em></button>
+        <button class="nav-item" data-view="release"><span>06</span>发布资料 <em>P3</em></button>
+        <button class="nav-item" data-view="system"><span>07</span>系统诊断</button>
       </nav>
       <a class="repo-link" href="https://github.com/a-big-fish/awesome-novel-forge" target="_blank" rel="noopener noreferrer" aria-label="GitHub 官方仓库 awesome-novel-forge">
         <svg class="repo-icon" viewBox="0 0 16 16" width="18" height="18" role="img" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.2 1.87.86 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A7.995 7.995 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
@@ -147,6 +148,15 @@
         </div>
       </section>
 
+      <section class="view" data-panel="market">
+        <div class="section-head"><div><p class="eyebrow">03 · 市场风向 · 只读整合</p><h3>已有市场报告</h3></div><span class="muted">不改市场采集模块；不自动生成新报告</span></div>
+        <p class="hint">读取旧市场风向与平台雷达已落盘的 Markdown 报告。开书建议中的“现状分析参考”仍是另一条可选引用，使用哪份报告不会自动混用。</p>
+        <div class="market-library">
+          <div id="market-report-list" class="market-report-list">正在读取报告…</div>
+          <article id="market-report-body" class="panel market-report-body"><p class="hint">请选择左侧报告。</p></article>
+        </div>
+      </section>
+
       <section class="view" data-panel="writing">
         <div id="writing-empty" class="placeholder">
           <p class="eyebrow">P2 · 创作</p>
@@ -170,14 +180,26 @@
       </section>
 
       <section class="view" data-panel="review">
-        <div class="placeholder review-placeholder">
-          <p class="eyebrow">04 · 审稿 · 入口预留</p>
-          <h3>审稿是独立环节，目前先不做开发</h3>
-          <p>这里保留为后续总编审稿/读稿反馈的入口，当前不提供真实审稿，也不会用模型假装审稿已完成。</p>
-          <div class="boundary-grid">
-            <article><span>规划批准 / 批次 Gate</span><strong>属于“创作”</strong><p>开书规划确认、正文批次审阅继续放在“创作”页，是写作流程内的把关，不是独立审稿产品。</p></article>
-            <article><span>计划中的审稿</span><strong>整稿 / 分卷诊断</strong><p>后续可做人物、主线、节奏、连续性、伏笔与追读问题清单；当前仅为规划，无实现。</p></article>
-            <article><span>作者决定</span><strong>先诊断再修改</strong><p>未来审稿输出问题与依据，不自动改稿、不自动发布、不替代作者决定。</p></article>
+        <div id="review-empty" class="placeholder">
+          <p class="eyebrow">05 · 审稿 · 规划/正文批次初版</p>
+          <h3>从“待你审阅”进入审稿</h3>
+          <p>目前支持开书规划与正文批次的待审初版：从“创作”的运行历史点击“待你审阅”，查看设定/大纲/细纲或本轮正文，并可直接通过或填写修改意见退回。整稿/分卷诊断仍是后置功能，不做假审稿。</p>
+        </div>
+        <div id="review-workbench" hidden>
+          <div class="proposal-head">
+            <div><p class="eyebrow">05 · 审稿 · 规划/正文批次初版</p><h3 id="review-heading">规划/正文审稿</h3></div>
+            <span id="review-status" class="version-tag">待你审阅</span>
+          </div>
+          <div id="review-meta" class="notice"></div>
+          <div id="review-artifacts"></div>
+          <div class="panel">
+            <label for="review-note">修改意见（填写后才退回修改）</label>
+            <textarea id="review-note" rows="4" placeholder="说明要改的设定、角色、规则、节奏或细纲范围。会退回规划任务修改，不写正文。"></textarea>
+            <div class="action-row">
+              <button id="review-approve" class="primary-button" type="button">确认规划并授权第 1–3 章</button>
+              <button id="review-revise" class="secondary-button" type="button">提交修改意见并退回</button>
+            </div>
+            <p id="review-error" class="form-status" role="status"></p>
           </div>
         </div>
       </section>

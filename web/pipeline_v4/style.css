@@ -30,6 +30,17 @@ nav { display: grid; gap: 7px; }
 .repo-link { display: flex; align-items: center; gap: 9px; margin-top: 16px; padding: 10px 11px; border: 1px solid rgba(255,255,255,.15); border-radius: 6px; color: #d0b476; text-decoration: none; font-size: 11px; overflow-wrap: anywhere; }
 .repo-icon { flex: 0 0 auto; fill: currentColor; }
 .remote-mode #choose-book-parent { display: none; }
+.review-jump { padding: 4px 9px; font-size: 12px; border: 1px solid var(--pine); color: var(--pine); }
+.review-file { margin: 10px 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper-strong); }
+.review-file summary { cursor: pointer; font-weight: 700; color: var(--pine); }
+.review-content { max-height: 360px; overflow: auto; }
+.market-library { display: grid; grid-template-columns: minmax(260px, 34%) minmax(0, 1fr); gap: 16px; margin-top: 18px; align-items: start; }
+.market-report-list { display: flex; flex-direction: column; gap: 6px; max-height: 72vh; overflow: auto; }
+.market-report-item { border: 1px solid var(--line); background: var(--paper-strong); text-align: left; padding: 9px 11px; border-radius: 5px; cursor: pointer; font-size: 12px; line-height: 1.5; }
+.market-report-item.on { border-color: var(--pine); color: var(--pine); font-weight: 700; }
+.market-report-body { min-width: 0; }
+.market-report-content { max-height: 62vh; overflow: auto; background: rgba(255,255,255,.45); padding: 12px; border-radius: 5px; }
+@media (max-width: 900px) { .market-library { grid-template-columns: 1fr; } }
 .repo-link:hover { border-color: #d0b476; background: rgba(255,255,255,.06); }
 .side-note strong, .side-note small { display: block; }
 .side-note strong { font-size: 13px; }
