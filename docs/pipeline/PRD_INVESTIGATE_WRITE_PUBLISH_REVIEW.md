@@ -11,6 +11,7 @@
 | 市场情报边界 | 现有市场情报模块正在单独修改。**MVP 不接入、不依赖、不修改它**，只在写作入口预留 `MarketIntelProvider` 契约；后续另接 |
 | 取代关系 | 本文取代 [旧《写发一体工作台 PRD》](../writing-workbench/PRD_WRITING_PUBLISHING_PIPELINE.md) 中“首版只做 DSH 原生、排除 Codex CLI”的路线。旧 PRD 的 DSH 调研、通用文件校验思路和交互经验保留为资料；本阶段不建设 DSH 插件、自有 profile 或桌面工作台 |
 | 配套资料 | [MVP 分步任务表](WBS_MVP.md)、[调研证据与复用清单](EVIDENCE_AND_REUSE.md)、[固定技能基线记录](SKILL_BASELINE_PERSONAL_DEV.md) |
+| 后置扩展 | [公网共创访问与意图审批 PRD（后置草案）](PRD_REMOTE_ACCESS_APPROVAL.md)：先完善本地 MVP，不启用公网；不是 MVP 验收项 |
 
 > 本文只定义产品范围、职责边界、状态机和阶段验收，不包含本轮代码改造。文中的模块名、接口名和表名除标明“现状”者外，都是拟新增或拟抽取的边界，不是已有 API 的承诺。
 
