@@ -32,6 +32,7 @@ from .proposals import CodexProposalGenerator, ProposalGenerationError, Proposal
 from .publishing import PublishingBridge
 from .publisher_http import HttpPublisherGateway
 from .release_profiles import ReleaseProfileNotDue, ReleaseProfileService
+from .remote_access import RemoteAccessPolicy
 from .skills_pin import PinnedSkillSnapshot, load_project_snapshot
 from .status import CURRENT_PHASE, FEATURE_STATE, PHASES
 from .store import PipelineStore, ROOT, canonical_json, now
@@ -65,8 +66,10 @@ class PipelineHTTPServer(ThreadingHTTPServer):
         market_context_provider=None,
         author_preview_verifier=None,
         workspace_integrity=None,
+        remote_policy=None,
     ):
         self.store = store
+        self.remote_policy = remote_policy
         self.metrics = RequestMetrics()
         self.snapshot = snapshot
         self.quiet = quiet
@@ -264,6 +267,11 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
+        if self.server.remote_policy:
+            try:
+                self.server.remote_policy.authorize_route("GET", parsed.path)
+            except PipelineError as exc:
+                return self._send_error(exc)
         if parsed.path == "/api/pipeline/health":
             return self.send_json(self.health_payload())
         if parsed.path == "/api/pipeline/metrics":
@@ -273,14 +281,14 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/pipeline/overview":
             return self.send_json(self.overview_payload())
         if parsed.path == "/api/pipeline/capabilities":
-            return self.send_json(
-                {
+            return self.send_json({
                     "current_phase": CURRENT_PHASE,
                     "phases": PHASES,
                     "features": FEATURE_STATE,
+                    "role": "guest" if self.server.remote_policy else "author",
+                    "remote_root": str(self.server.remote_policy.root) if self.server.remote_policy else None,
                     "note": "未列出的功能尚未开放；市场情报模块保持独立，不在此调用。",
-                }
-            )
+                })
         match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)", parsed.path)
         if match:
             try:
@@ -352,6 +360,8 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         try:
+            if self.server.remote_policy:
+                self.server.remote_policy.authorize_route("POST", parsed.path)
             key = self._require_write_auth()
             body = self._json_body()
             if parsed.path == "/api/pipeline/workspaces":
@@ -359,6 +369,8 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                     "parent_directory": str(body.get("parent_directory", "")),
                     "folder_name": str(body.get("folder_name", "")),
                 }
+                if self.server.remote_policy:
+                    payload["parent_directory"] = str(self.server.remote_policy.inside(payload["parent_directory"], "工作目录父路径"))
                 cached = self.server.store.run_command(key, "workspace.create", payload)
                 if cached is not None:
                     return self.send_json(cached, 200)
@@ -388,6 +400,8 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                     return self.send_json(cached, 200)
                 title = str(payload["title"]).strip()
                 directory = pathlib.Path(str(payload["directory"]))
+                if self.server.remote_policy:
+                    directory = self.server.remote_policy.ensure_existing_book(directory)
                 if not directory.is_absolute() or not directory.is_dir():
                     raise ValidationError("请填写本机已存在书目录的绝对路径")
                 if not title:
@@ -600,6 +614,7 @@ def create_server(
     market_context_provider=None,
     author_preview_verifier=None,
     workspace_integrity=None,
+    remote_root: pathlib.Path | str | None = None,
 ) -> PipelineHTTPServer:
     if host not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("笔阵 MVP 仅允许监听本机回环地址")
@@ -607,7 +622,23 @@ def create_server(
     if not (static / "index.html").is_file():
         raise ValueError(f"P0 界面目录缺少 index.html：{static}")
     snapshot = load_project_snapshot()
+    remote_policy = None
+    if remote_root is not None:
+        remote_dir = pathlib.Path(remote_root).expanduser().resolve()
+        remote_policy = RemoteAccessPolicy(remote_dir)
+        if db_path is None:
+            db_path = remote_dir / ".penzhen" / "pipeline.db"
+        db_path = pathlib.Path(db_path).resolve()
+        remote_policy.inside(db_path, "远程数据库")
+        # A remote process must never silently inherit the author's gateway key.
+        model_config = pathlib.Path(os.environ.get("PEN_PIPELINE_MODEL_CONFIG") or remote_dir / ".penzhen" / "model-config.json").resolve()
+        remote_policy.inside(model_config, "远程模型配置")
+        os.environ["PEN_PIPELINE_MODEL_CONFIG"] = str(model_config)
+        os.environ["PLATFORM_REPORT_DIR"] = str(remote_dir / "市场资料")
     store = PipelineStore(db_path)
+    if remote_policy:
+        for existing in store.list_books():
+            remote_policy.ensure_existing_book(existing["directory"])
     return PipelineHTTPServer(
         (host, port), store, snapshot, static, quiet=quiet, proposal_generator=proposal_generator,
         writing_service=writing_service, writing_gate=writing_gate,
@@ -617,6 +648,7 @@ def create_server(
         market_context_provider=market_context_provider,
         author_preview_verifier=author_preview_verifier,
         workspace_integrity=workspace_integrity,
+        remote_policy=remote_policy,
     )
 
 
@@ -625,8 +657,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PEN_PIPELINE_PORT", DEFAULT_PORT)))
     parser.add_argument("--database", default=os.environ.get("PEN_PIPELINE_DB"))
+    parser.add_argument("--remote-root", default=os.environ.get("PEN_PIPELINE_REMOTE_ROOT"))
     args = parser.parse_args(argv)
-    server = create_server(host=args.host, port=args.port, db_path=args.database)
+    server = create_server(host=args.host, port=args.port, db_path=args.database, remote_root=args.remote_root)
     print(f"笔阵 MVP P0 只读工作台：http://{args.host}:{server.server_port}/")
     print("本阶段只读；真实平台动作未开放。按 Ctrl+C 停止。")
     try:

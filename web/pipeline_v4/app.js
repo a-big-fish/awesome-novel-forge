@@ -1547,6 +1547,15 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
       state.overview = overview;
       state.capabilities = capabilities;
       state.errorCatalog = catalog.entries || [];
+      if (capabilities.role === "guest") {
+        document.body.classList.add("remote-mode");
+        $$(".nav-item").forEach((button) => {
+          if (["setup", "release"].includes(button.dataset.view)) button.hidden = true;
+        });
+        $("#choose-book-parent").hidden = true;
+        $("#new-book-parent").placeholder = `远程根内的路径，例如 ${capabilities.remote_root}`;
+        showView("desk");
+      }
     } catch (_) {
       state.health = null;
       state.session = "";
