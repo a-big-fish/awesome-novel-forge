@@ -1,8 +1,13 @@
 # 笔阵 · 多 Agent 小说工场 —— 项目架构
 
-> 版本 v1.2(2026-09-10)
+> 版本 v1.4(2026-12-21)
 > 一句话:用「配置驱动的状态机 + codex exec 无头会话 + SQLite 状态库」编排作者、读者、审稿人与辅助 Agent,把长篇小说生产拆成可观测、可审批、可回滚的流水线。
 > 选型说明:凡标注【默认】的决策(队列/修订角色/前端路线)为推荐方案,已按此落笔;如需调整只改对应小节。
+>
+> **实现状态提示(2026-12-21 核对)**:本文是设计基线,实现已在「市场情报」方向大幅超前、在「创作流水线」方向尚未跟上。
+> 平台雷达已于 2026-12-21 与 oh-story 融合(规范/采集/聚合来自本机 skill 联接,模型分析硬禁网,同日快照复用,L1/L2/L3 分层;详见 README「平台雷达 × oh-story 融合」)。
+> §1.1 文件树、§6.3 API 表、§7 里程碑已按仓库实况更新;§2–§5 的设计(状态转移、数据模型、配置体系)仍以本文为准。
+> 尚未实现的部分在正文中标注【未实现】。当前真实完成度见 `README.md` 的「当前状态」。
 
 ---
 
@@ -40,45 +45,69 @@
 
 ```
 E:\novels\multi-agent-novel-creator\
-├── ARCHITECTURE.md               # 本文档
+├── ARCHITECTURE.md               # 本文档(设计基线)
+├── README.md                     # 当前可运行状态与快速运行
 ├── defaults.json                 # M0 全局默认配置(所有书共享,book.json 可覆盖)
-├── pyproject.toml                # Python 依赖(fastapi uvicorn ebooklib beautifulsoup4)
-├── orchestrator/                 # M0 状态层(API 层在 M2 演进)
-│   ├── app.py                    # FastAPI 入口:路由、静态页挂载、SSE
-│   ├── api.py                    # REST 接口(见 §6)
-│   ├── state.py                  # SQLite 连接、schema 迁移、查询封装
-│   └── events.py                 # task_events 写入 + SSE 广播
-├── worker/                       # 执行层(M0 同步 mock,M1 接 codex exec)
-│   ├── __main__.py               # 入口:轮询 tasks 表领取任务
-│   ├── engine.py                 # 批状态机:创作/阅读审稿/返修/人工确认
-│   ├── runner.py                 # codex exec 子进程:启动/超时/重试/JSONL 解析
-│   ├── guards.py                 # 护栏:预算熔断 / 轮数上限 / 自动达标;红牌触发返修
-│   ├── merger.py                 # 反馈包合并(读者×N + 审稿 → 审稿反馈)
-│   └── epub.py                   # ebooklib 拆 epub → 分章 txt(拆书预处理)
-├── agents/
-│   ├── loader.py                 # 按 book.yaml 实例化人格,拼装 codex exec 参数
-│   └── schemas/                  # Agent 结构化输出的校验 schema
-│       ├── reader_feedback.schema.json    # {score, abandon_risk, comments[]}
-│       ├── review.schema.json             # {verdict, red_cards[], score}
-│       └── research_report.schema.json
-├── web/                          # 仪表盘(demo 五页面演进)
-│   ├── index.html
-│   ├── app.js                    # 数据获取、SSE 订阅
-│   └── style.css
 ├── db/
-│   ├── schema.sql                # 建表 DDL(见 §5)
-│   └── migrations/
-├── tests/
-│   ├── test_engine.py            # 状态机转移(假 runner,不真调 codex)
-│   ├── test_guards.py            # 三护栏单元测试
-│   └── fixtures/
+│   ├── schema.sql                # 建表 DDL(见 §5,含 market_jobs)
+│   ├── pen.db                    # 创作流水线库(gitignore,演示数据)
+│   └── ui-demo.db                # 工作台库(gitignore)
+├── orchestrator/                 # 状态层 + 零依赖 HTTP API(未用 FastAPI,uuid 化在 M2 后演进)
+│   ├── server.py                 # http.server 路由、静态页挂载、市场任务调度、审批接口
+│   └── state.py                  # SQLite 连接、schema 初始化、查询封装
+│                                 # 【未实现】app.py / api.py / events.py(SSE)尚未拆出,统一在 server.py
+├── worker/                       # 执行层
+│   ├── __main__.py               # 入口:单批同步执行(MockRunner)
+│   ├── engine.py                 # 批状态机:创作/阅读审稿/返修/人工确认
+│   ├── runner.py                 # MockRunner 可用;CodexRunner 仅占位【未实现】
+│   ├── guards.py                 # 护栏:预算熔断 / 轮数上限 / 自动达标;红牌触发返修
+│   ├── merger.py                 # 反馈包合并(读者×N + 审稿 → 反馈汇总)
+│   ├── market_runner.py          # 平台雷达真实执行器(codex 硬禁网 + L1/L2/L3 + 快照复用 + oh-story 聚合)
+│   └── original_market_runner.py # 市场风向真实执行器(原 market_researcher, 服务侧 hot_sources)
+│                                 # 【未实现】epub.py(拆书预处理)
+├── skills/                       # 本项目自己的 skills 根
+│   ├── references/               # 本项目参考文件(入库),如番茄字体对照表
+│   └── oh-story/                 # 目录联接 → 本机 oh-story 的 skills(不入库,link_oh_story.py 重建)
+├── market/                       # 市场情报采集与分析支撑
+│   ├── skill_source.py           # 解析本项目 skills/ 下的 oh-story 联接(热更换,只读,不做仓库内副本)
+│   ├── profiles.py               # 平台 Profile:番茄长篇 / 番茄短篇(规范与脚本指向本机 skill)
+│   ├── snapshot_store.py         # 当日快照库:扫榜/<YYYYMMDD>/ 的 L1 与 L2/L3 读写、同日复用
+│   ├── aggregate.py              # 调 oh-story aggregate-rank.js 出扫榜聚合.md
+│   ├── stats.py                  # L1 确定性统计 CSV(summary/分榜中位/字数/标签/阈值计数),模型只引用
+│   │                                 # + analysis_brief.md；MarketRunner 支持可选分区并行(MARKET_ANALYSIS_FANOUT)
+
+│   ├── collectors/fanqie.py      # 番茄榜单采集(HTTP 快读/详情回退 + 前台 Chrome 调上游脚本)
+│   ├── collectors/hot_sources.py # L2/L3 补充来源采集器(fanqiehub / FanqieTracker → hot-sources.md)
+│   ├── collectors/fanqie_reparse.py   # 离线重解析未解出标题的快照
+│   ├── collectors/fanqie_backfill.py  # 扫榜结果回填:用字体表补回详情页缺失的书名
+│   │                                 # 字体对照表在本项目 skills/references/fanqie-font-map.json
+│   ├── model_config.py           # 模型网关配置与 /models 拉取
+│   ├── cancellation.py           # 任务终止与进程树清理
+│   ├── resources.py              # 采集并发资源评估(1/2/4 开门槛)
+│   └── telemetry.py              # 任务资源采样
+├── agents/
+│   └── schemas/                  # 【未实现】目录为空,结构化输出 schema 尚未落盘
+├── web/                          # 工作台(6 页:仪表盘/市场风向/平台雷达/模型配置/工作进程/审批)
+│   └── index.html                # 单文件页面,3 秒轮询取数;【未实现】SSE 与开书向导页
+├── prompt/
+│   ├── _template/                # 市场风向与平台雷达的提示词模板
+│   └── profiles/                 # 项目自有市场口径(fanqie-long/short),与 skill 规范分开
 ├── scripts/
-│   ├── new_book.py               # 建书:生成目录树 + book.yaml + 注册 DB
-│   └── import_epub.py            # epub → sources/ + 待拆书队列
-└── demo/                         # UI demo 留档
-    ├── index.html
-    └── shots/
+│   ├── new_book.py               # 建书:生成目录树 + book.json + git init + 注册 DB
+│   ├── demo_m0.py                # M0 端到端演练(全 mock)
+│   ├── seed_ui_demo.py           # 重建停在审批门的演示数据
+│   └── link_oh_story.py          # 建立/重建 skills/oh-story 联接,并可自动探测本机安装位置
+├── tests/                        # 单元测试(状态机/护栏/市场/模型配置/资源/遥测)
+├── fixtures/                     # MockRunner 的预生成产物
+└── demo/                         # UI demo 留档(静态页 + 截图)
 ```
+
+> 与 §4 配置体系的差异:实现使用 `book.json`(JSON)而非设计稿中的 `book.yaml`,
+> 配置项也落在 `defaults.json`。修改配置结构时以代码为准。
+>
+> 【未实现】`pyproject.toml` 与 `db/migrations/` 均未创建:`orchestrator/server.py` 零第三方依赖,
+> schema 通过 `state.init_db()` 幂等执行,`market_jobs` 的增量列由 `ensure_market_job_columns()` 兼容补齐。
+
 
 > 依据「小说编撰」项目约定,提示词/方法论类文档放 `E:\novels\docs\`:
 > Agent 人格提示词(作者/读者/审稿人/拆书/调研)存放在 `E:\novels\docs\agents\`,
@@ -239,19 +268,27 @@ canon_versions(id, book_id, path, git_commit, note)
 - token 用量 × 单价表(defaults.yaml)→ `cost_yuan`,供预算熔断与仪表盘;
 - 硬超时 30 分钟,失败指数退避重试 ≤3 次,仍失败转人工(`status=failed`)。
 
-### 6.3 API 一览(api.py)
+### 6.3 API 一览(orchestrator/server.py,实现口径)
 
 | 方法/路径 | 用途 |
 |---|---|
-| POST /api/books | 开书向导提交 → 生成目录树 + book.yaml + 注册 DB |
-| POST /api/books/{id}/batches | 入队一批(章节范围可选) |
-| GET /api/dashboard/summary | 仪表盘聚合:字数/卷进度/红牌/评分趋势/成本 |
-| GET /api/books/{id}/files | 审批页文件树(扫创作目录/反馈目录/根记忆文档) |
-| GET /api/tasks/{id}/events | SSE 实时事件流(进程页时间线) |
-| POST /api/approvals/{id} | MVP 仅人工确认 approve(+备注) |
-| POST /api/research | 触发调研工作流 |
-| POST /api/sources | 注册 epub 到书源库并入队拆书 |
-| GET /api/reports/{id} | 风向报告/选书清单内容 |
+| GET /api/state | 仪表盘聚合:当前书/工作流/任务/事件/审批/反馈/章节/审批页文件树 |
+| GET /api/market | 市场风向:报告列表 + 任务队列 |
+| POST /api/market/generate | 触发市场风向调研(OriginalMarketRunner) |
+| GET /api/platform-scan | 平台雷达:报告列表 + 任务队列 + 可用 Profile |
+| POST /api/platform-scan/generate | 触发平台雷达扫榜(MarketRunner) |
+| GET /api/platform-scan/resources | 采集并发资源评估(1/2/4 开) |
+| POST /api/platform-scan/{id}/cancel | 终止采集任务并清理进程树 |
+| GET/POST /api/model-config | 模型网关配置读取与保存 |
+| POST /api/model-config/models | 按 OpenAI 兼容 `/models` 拉候选模型 |
+| POST /api/model-config/reset | 删除 `.lllm_config`,恢复本机 Codex CLI |
+| POST /api/approvals/{id}/decision | 审批(MVP 只接受 approved) |
+| GET /api/demo/reset | 重建停在审批门的演示数据 |
+
+设计稿中的 `POST /api/books`(开书向导)、`GET /api/dashboard/summary`、`GET /api/tasks/{id}/events`(SSE)、
+`POST /api/research`、`POST /api/sources`、`GET /api/reports/{id}` 均【未实现】:
+开书目前只有 `scripts/new_book.py`,仪表盘聚合走 `/api/state`,事件走轮询而非 SSE。
+
 
 ### 6.4 一批的生命周期(时序)
 
@@ -262,7 +299,7 @@ canon_versions(id, book_id, path, git_commit, note)
   worker: merger 合并 审稿反馈/第XX批_NN-MM章反馈汇总.md + guards 评估
   ├─ 达标 → archivist git commit → 下一批入队
   └─ 未达标/红牌/超预算 → approvals 表插单 → 仪表盘红点 → 人工审批
-        approve → 下一批;reject → revision 任务(带批注)→ 回 feedback
+        approve → 归档;reject【未实现】→ 设计上应转 revision 任务(带批注)回 feedback
 ```
 
 ### 6.5 安全边界
@@ -283,13 +320,22 @@ canon_versions(id, book_id, path, git_commit, note)
 | 前端 | 【默认】FastAPI 直出静态页(demo 演进),SSE 推事件 | 先跑通,后换不迟 | Next.js |
 | 成本统计 | codex 事件流 token 用量 × 单价表 | 仪表盘成本磁贴数据源 | — |
 
-## 7. 里程碑
+## 7. 里程碑(2026-11-13 状态核对)
 
 - **M1 单批链路(先跑通)**:new_book 建书 → author 写 1 批 → reader/reviewer 真实调用 → 反馈包落盘。CLI 触发,无 UI。
+  → **未完成**:链路已通但全程 MockRunner,`CodexRunner` 仍是占位。
 - **M2 审批闭环**:三护栏 + 审批 API + git 自动 commit。
+  → **基本完成**,但审批按 f9848cf 收敛为「只确认、不驳回」;驳回返修路径已从 `engine.py` 移除。
 - **M3 仪表盘接真数据**:五页面替换 demo 假数据,SSE 实时事件。
+  → **大部分完成**:页面已读真实 SQLite;SSE 未做,前端 3 秒轮询。
 - **M4 调研与拆书**:research workflow + epub 摄取 + 开书向导页。
+  → **一半完成**:市场调研已真实落地并有独立模块(见 §2.1);epub 摄取与开书向导页均未开始。
 - **M5 卷末工作流**:fresh-session 重读 + 整卷优化 + 卷终审。
+  → **未开始**。
+
+> 计划外但已完成的大块:市场风向 / 平台雷达双模块(番茄长篇、短篇)、模型网关与故障切换、
+> 采集资源护栏与终止、报告原子发布与双层日志。其下阶段规划见
+> `E:\novels\docs\市场风向与平台雷达融合方案.md`(融合为单一「市场研究」入口)。
 
 ## 8. 风险与对策
 

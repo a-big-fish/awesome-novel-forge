@@ -10,6 +10,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -19,14 +20,13 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from market.cancellation import JobCancelled, check_cancelled, terminate_process_tree
+from market.skill_source import font_map_path
 
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0 Safari/537.36"
 )
-
-_FONT_MAP_PATH = pathlib.Path(__file__).with_name("fanqie_font_map.json")
 
 
 def _rank_font_url(page: str) -> str:
@@ -39,7 +39,7 @@ def _load_rank_font_map(page: str) -> dict[str, str]:
     font_url = _rank_font_url(page)
     if not font_url:
         raise ValueError("榜单页未提供 .otf 字体地址")
-    table = json.loads(_FONT_MAP_PATH.read_text(encoding="utf-8"))
+    table = json.loads(font_map_path().read_text(encoding="utf-8"))
     if font_url != table["font_url"]:
         raise ValueError(f"榜单字体地址已变化: {font_url}")
     request = Request(font_url, headers={"User-Agent": USER_AGENT})
@@ -332,7 +332,13 @@ def _rank_books(state: dict, top: int) -> list[dict]:
 
 def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], stderr_lines: list[str], on_event=None,
                     on_progress=None,
-                    *, rank_workers=None, detail_workers=None, cancel_event=None) -> list[str]:
+                    *, rank_workers=None, detail_workers=None, cancel_event=None,
+                    fast_http=False) -> list[str]:
+    """番茄榜单 HTTP 直读。
+
+    fast_http=True 时不逐本请求详情页：榜单页本身已带书名/作者/简介的 PUA 文本，
+    用字体对照表解码即可（标题来源会标注）。详情页只作为可选的补全来源。
+    """
     check_cancelled(cancel_event)
     channels, types, top = _collector_args(profile)
     tasks = [(channel, rank_type) for channel in channels for rank_type in types]
@@ -365,6 +371,7 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                     rank_workers=1,
                     detail_workers=max(1, detail_workers // concurrency + (index < detail_workers % concurrency)),
                     cancel_event=cancel_event,
+                    fast_http=fast_http,
                 )
                 futures[future] = (index, out, err)
             completed = 0
@@ -423,7 +430,10 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                     f"- 频道参数：channel={channel}，type={rank_type}",
                     f"- 抓取时间：{datetime.now().astimezone().isoformat()}",
                     f"- 每题材上限：{top}",
-                    "- 采集方式：番茄官网 SSR HTML + 作品详情页 HTTP 直连",
+                    "- 采集方式：" + (
+                        "番茄官网 SSR HTML 榜单页直读 + 字体对照表解码（快读，跳过逐本详情）"
+                        if fast_http else "番茄官网 SSR HTML + 作品详情页 HTTP 直连"
+                    ),
                     "",
                     "---",
                     "",
@@ -456,7 +466,10 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                         font_decode_error = "" if category_font_matches else "榜单字体与入口字体地址不一致"
                         lines.extend([f"## {category['name']} — {len(books)} 本", ""])
                         missing_ids = [b["bookId"] for b in books if b["bookId"] not in detail_cache]
-                        if missing_ids:
+                        if missing_ids and fast_http:
+                            for book_id in missing_ids:
+                                detail_cache[book_id] = {}
+                        elif missing_ids:
                             with ThreadPoolExecutor(max_workers=workers) as pool:
                                 futures = {pool.submit(_fetch_detail, book_id): book_id for book_id in missing_ids}
                                 for future in as_completed(futures):
@@ -575,6 +588,7 @@ def _native_collect(profile, raw_dir: pathlib.Path, stdout_lines: list[str], std
                     f"- 标题待处理快照：{unresolved_titles}",
                     f"- 数据质量：{quality}",
                     f"- 详情请求失败：{detail_errors}",
+                    f"- 快读模式：{'榜单页直读 + 字体表解码（未逐本请求详情页）' if fast_http else '关闭'}",
                 ]
                 if total_books < 1:
                     raise RuntimeError("未采集到任何作品")
@@ -616,7 +630,53 @@ def _chrome_executable() -> str:
     raise RuntimeError("未找到 Chrome；可设置 MARKET_CHROME_BIN 指向 chrome.exe")
 
 
-def _start_visible_chrome(port: int) -> subprocess.Popen:
+def _kill_chrome_by_profile(profile_dir: str) -> int:
+    """按 --user-data-dir 结束残留的调试 Chrome（启动器退出后真正的进程仍在跑）。"""
+
+    if sys.platform != "win32":
+        return 0
+    script = (
+        "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+        f"Where-Object {{ $_.CommandLine -like '*{profile_dir}*' }} | "
+        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $_.ProcessId }"
+    )
+    try:
+        result = subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                                capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", timeout=20)
+        return len([line for line in (result.stdout or "").splitlines() if line.strip()])
+    except Exception:
+        return 0
+
+
+class _ChromeHandle:
+    """前台调试 Chrome 的句柄。
+
+    启动器进程（我们 Popen 的那个）可能把浏览器交给新进程后自己先退出，
+    因此不能拿它的退出当启动失败；清理时也要按 profile 兜底，避免残留窗口。
+    """
+
+    def __init__(self, proc: subprocess.Popen, profile_dir: pathlib.Path):
+        self._proc = proc
+        self._profile_dir = str(profile_dir)
+        self.pid = proc.pid
+
+    def poll(self):
+        return self._proc.poll()
+
+    def wait(self, timeout=None):
+        return self._proc.wait(timeout=timeout)
+
+    def terminate(self):
+        if self._proc.poll() is None:
+            self._proc.terminate()
+        else:
+            _kill_chrome_by_profile(self._profile_dir)
+
+    kill = terminate
+
+
+def _start_visible_chrome(port: int) -> _ChromeHandle:
     with socket.socket() as probe:
         probe.settimeout(1)
         if probe.connect_ex(("127.0.0.1", port)) == 0:
@@ -629,16 +689,17 @@ def _start_visible_chrome(port: int) -> subprocess.Popen:
          "--new-window", "about:blank"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
-    for _ in range(80):
-        if proc.poll() is not None:
-            break
+    handle = _ChromeHandle(proc, profile_dir)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
         try:
             with urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1) as response:
                 if response.status == 200:
-                    return proc
+                    return handle
         except (URLError, TimeoutError, OSError):
-            time.sleep(0.25)
-    proc.terminate()
+            pass
+        time.sleep(0.25)
+    handle.terminate()
     raise RuntimeError(f"前台 Chrome 未能在端口 {port} 启动")
 
 
@@ -662,8 +723,6 @@ def _headed_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event=None,
     environment = dict(os.environ)
     environment["PATH"] = str(browser_bin) + os.pathsep + environment.get("PATH", "")
     event_lock = threading.Lock()
-    font_check_lock = threading.Lock()
-    verified_font_urls: set[str] = set()
     session_dir = raw_dir / f"headed-{datetime.now().astimezone().strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     session_dir.mkdir(parents=True, exist_ok=True)
 
@@ -692,24 +751,6 @@ def _headed_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event=None,
                            "--channel", channel, "--type", rank_type, "--top", str(top),
                            "--outdir", str(session_dir), "--port", str(port)]
                 board_environment = dict(environment)
-                try:
-                    seed_cat = "1141" if channel == "1" else "1139"
-                    seed_page = _fetch_text(f"https://fanqienovel.com/rank/{channel}_{rank_type}_{seed_cat}")
-                    font_url = _rank_font_url(seed_page)
-                    with font_check_lock:
-                        if font_url not in verified_font_urls:
-                            _load_rank_font_map(seed_page)
-                            verified_font_urls.add(font_url)
-                    board_environment["FANQIE_FONT_MAP_VERIFIED"] = "1"
-                    board_environment["FANQIE_FONT_MAP_FILE"] = str(_FONT_MAP_PATH)
-                    board_environment["FANQIE_FONT_SHA256"] = json.loads(
-                        _FONT_MAP_PATH.read_text(encoding="utf-8")
-                    )["sha256"]
-                except Exception as exc:
-                    stderr_lines.append(f"[fanqie] {gender}{type_name} 前台字体对照表不可用: {exc}")
-                max_categories = os.environ.get("MARKET_MAX_CATEGORIES", "").strip()
-                if max_categories:
-                    command.extend(["--max-categories", max_categories])
                 report_event(f"前台 Chrome {port} 已启动，采集{gender}{type_name}")
                 report_progress(board, {"status": "running", "started_at": datetime.now().astimezone().isoformat()})
                 process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -757,6 +798,14 @@ def _headed_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event=None,
                             stdout_lines.append(line)
                             if line.strip().startswith("[") or "已保存" in line:
                                 report_event(f"{gender}{type_name}：{line.strip()[:160]}")
+                            progress_match = re.match(r"^\s*\[\s*(\d+)\s*/\s*(\d+)\s*\]\s*(.+?)\s*$", line)
+                            if progress_match:
+                                report_progress(board, {
+                                    "status": "running",
+                                    "categories_done": int(progress_match.group(1)),
+                                    "categories_total": int(progress_match.group(2)),
+                                    "current_category": progress_match.group(3),
+                                })
                     return_code = process.wait()
                 finally:
                     timer.cancel()
@@ -770,6 +819,8 @@ def _headed_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event=None,
                 files = list(session_dir.glob(f"番茄{gender}{type_name}_全题材_*.md"))
                 if return_code == 0 and files:
                     results.extend(str(path.resolve()) for path in files)
+                    report_progress(board, {"status": "done",
+                                            "finished_at": datetime.now().astimezone().isoformat()})
                 else:
                     reason = "采集超时" if timed_out.is_set() else (errors[-1] if errors else f"退出码 {return_code}")
                     report_progress(board, {"status": "failed", "current_category": "采集失败",
@@ -793,14 +844,41 @@ def _headed_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event=None,
     return results
 
 
+def _backfill_titles(raw_dir, stderr_lines, on_event, cancel_event) -> None:
+    """用随 skill 携带的字体对照表回填详情页缺失的书名。
+
+    只改采集产出物；对照表或榜单回读不可用时只记日志，不让整个任务失败。
+    """
+
+    try:
+        from market.collectors.fanqie_backfill import backfill_missing_titles
+        report = backfill_missing_titles(raw_dir, apply=True, cancel_event=cancel_event)
+    except Exception as exc:
+        stderr_lines.append(f"[fanqie] 书名回填失败: {exc}")
+        return
+    filled = report.get("filled_total", 0)
+    if filled:
+        stderr_lines.append(f"[fanqie] 已用字体对照表回填书名 {filled} 条")
+        if on_event:
+            on_event(f"回填未解析书名 {filled} 条（字体对照表）")
+    for message in report.get("errors") or []:
+        stderr_lines.append(f"[fanqie] 回填：{message}")
+
+
 def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=None, on_progress=None,
-                         collector_mode="http", rank_workers=None, cancel_event=None):
+                         collector_mode="http", rank_workers=None, cancel_event=None,
+                         fast_http=None):
     """采集番茄榜单与作品事实并写出机器可读清单。
 
     生产路径默认直接请求番茄官网 SSR HTML 与作品详情页，不再依赖全局
     agent-browser 或预先启动的 9222 Chrome。run_command 仅保留给单元测试和
     兼容旧采集脚本的显式调用。
+
+    `fast_http`（HTTP 模式）：默认开启（可用 MARKET_HTTP_FAST=0 关闭）。只读
+    榜单页并用字体对照表解码，跳过逐本详情请求；介绍/标签等字段取自榜单页。
     """
+    if fast_http is None:
+        fast_http = os.environ.get("MARKET_HTTP_FAST", "1").strip().lower() not in {"0", "false", "no"}
 
     work_dir = pathlib.Path(work_dir)
     raw_dir = work_dir / "raw"
@@ -849,9 +927,12 @@ def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=
             fact_files = _headed_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event, on_progress,
                                          rank_workers=rank_workers, cancel_event=cancel_event)
             return_code = 0 if fact_files else 1
+            if fact_files:
+                _backfill_titles(raw_dir, stderr_lines, on_event, cancel_event)
         else:
             fact_files = _native_collect(profile, raw_dir, stdout_lines, stderr_lines, on_event, on_progress,
-                                         rank_workers=rank_workers, cancel_event=cancel_event)
+                                         rank_workers=rank_workers, cancel_event=cancel_event,
+                                         fast_http=fast_http)
             return_code = 0 if fact_files else 1
     except JobCancelled:
         error = "用户已终止任务"
@@ -868,11 +949,18 @@ def collect_fanqie_facts(profile, work_dir, log_dir, on_event=None, run_command=
     stdout_path.write_text(stdout, encoding="utf-8")
     stderr_path.write_text(stderr, encoding="utf-8")
     status = "cancelled" if return_code == 2 else ("ok" if return_code == 0 and fact_files else "failed")
+    try:
+        origin = profile.origin()
+    except Exception as exc:  # skill 来源解析失败不应让采集作废
+        origin = {"skill": getattr(profile, "skill_name", ""), "error": str(exc)}
+        stderr_lines.append(f"[fanqie] skill 来源解析失败: {exc}")
+        stderr_path.write_text("\n".join(line for line in stderr_lines if line), encoding="utf-8")
     manifest = {
-        "schema_version": 2,
+        "schema_version": 3,
         "collector": "fanqie-cdp-headed" if collector_mode == "headed" else "fanqie-http-ssr",
-        "upstream_version": "0.7.10",
-        "upstream_strategy_version": "story-0.7.10",
+        "skill_origin": origin,
+        "upstream_version": origin.get("commit") or "unknown",
+        "upstream_strategy_version": origin.get("skill") or getattr(profile, "skill_name", "unknown"),
         "profile": profile.key,
         "started_at": started_at.isoformat(),
         "finished_at": datetime.now().astimezone().isoformat(),

@@ -188,8 +188,9 @@ class BatchEngine:
                 return wf["state"]
             if wf["state"] == "waiting_approval":
                 ap = state.latest_approval(self.con, wf["id"])
-                # 人工已决策时继续消费;未决策才是真正的暂停点。
-                if ap is None or ap["decision"] == "pending":
+                # 只有 approved 才继续消费。pending 是暂停点;MVP 不支持 rejected,
+                # 遇到它也必须停机,否则 step() 的 waiting_approval 分支是空操作,会空转到上限。
+                if ap is None or ap["decision"] != "approved":
                     return wf["state"]
             self.step()
         raise RuntimeError("超过 max_steps 仍未停机,检查状态机")

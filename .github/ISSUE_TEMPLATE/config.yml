@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞报告
+    url: https://github.com/a-big-fish/awesome-novel-forge/security/advisories/new
+    about: 请不要在公开 issue 中提交 API Key、Cookie、私有正文或可用于绕过本机边界的细节。

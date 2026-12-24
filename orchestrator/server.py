@@ -186,6 +186,8 @@ def ensure_market_job_columns(con):
         con.execute("ALTER TABLE market_jobs ADD COLUMN collector_mode TEXT DEFAULT 'http'")
     if "rank_workers" not in columns:
         con.execute("ALTER TABLE market_jobs ADD COLUMN rank_workers INTEGER DEFAULT 2")
+    if "analysis_depth" not in columns:
+        con.execute("ALTER TABLE market_jobs ADD COLUMN analysis_depth TEXT DEFAULT 'fast'")
     if "phase" not in columns:
         con.execute("ALTER TABLE market_jobs ADD COLUMN phase TEXT DEFAULT 'queued'")
     con.execute("UPDATE market_jobs SET phase=status WHERE phase='queued' AND status IN ('done', 'failed')")
@@ -270,7 +272,7 @@ def _write_run_metadata(path, payload):
 
 
 def _run_market_job(job_id, requested_date, module="market", profile_key=None,
-                    collector_mode="http", rank_workers=2, cancel_event=None):
+                    collector_mode="http", rank_workers=2, cancel_event=None, analysis_depth="fast"):
     is_platform = module == "platform"
     profile = get_profile(profile_key or FANQIE_LONG.key) if is_platform else None
     report_dir = PLATFORM_REPORT_DIR if is_platform else MARKET_REPORT_DIR
@@ -279,7 +281,8 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None,
     mock = os.environ.get("MARKET_RUNNER", "").lower() == "mock"
     if is_platform:
         runner = MockMarketRunner(report_dir=report_dir) if mock else MarketRunner(
-            prompt_path=PLATFORM_PROMPT_FILE, report_dir=report_dir
+            prompt_path=PLATFORM_PROMPT_FILE, report_dir=report_dir,
+            analysis_depth=_resolve_analysis_depth(analysis_depth),
         )
     else:
         runner = MockOriginalMarketRunner(report_dir=report_dir) if mock else OriginalMarketRunner(
@@ -301,6 +304,7 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None,
         "module": module,
         "collector_mode": collector_mode,
         "rank_workers": rank_workers,
+        "analysis_depth": analysis_depth,
         "cancel_event": cancel_event,
         "task_content": task_content,
         "log_path": str(log_path),
@@ -312,6 +316,7 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None,
         "profile": profile_value,
         "collector_mode": collector_mode,
         "rank_workers": rank_workers,
+        "analysis_depth": analysis_depth,
         "report_period": requested_date,
         "task_content": task_content,
         "started_at": started_at.isoformat(),
@@ -483,6 +488,14 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None,
                 "model": result.get("model"),
                 "model_attempts": result.get("model_attempts"),
                 "collection": result.get("collection"),
+                "l1_reused": result.get("l1_reused"),
+                "aggregate_path": result.get("aggregate_path"),
+                "support_status": result.get("support_status"),
+                "support_digest_path": result.get("support_digest_path"),
+                "stats_dir": result.get("stats_dir"),
+                "analysis_mode": result.get("analysis_mode"),
+                "analysis_depth": result.get("analysis_depth"),
+                "shard_dir": result.get("shard_dir"),
             }
         )
         _write_run_metadata(metadata_path, run_metadata)
@@ -569,14 +582,24 @@ def _run_market_job(job_id, requested_date, module="market", profile_key=None,
             market_cancel_events.pop(job_id, None)
 
 
+def _resolve_analysis_depth(value=None):
+    """分析档位：fast=简报+工具预算；deep=放开预算、恢复全量 L2/L3 子块与深度。"""
+
+    raw = (value or os.environ.get("MARKET_ANALYSIS_DEPTH") or "fast").strip().lower()
+    return "deep" if raw in ("deep", "full", "slow") else "fast"
+
+
 def create_market_job(requested_date=None, profile_key=None, module="market", collector_mode="http",
-                      rank_workers=2):
+                      rank_workers=2, analysis_depth=None):
     if module not in {"market", "platform"}:
         raise ValueError(f"未知报告模块: {module}")
     if collector_mode not in {"http", "headed"} or (module != "platform" and collector_mode != "http"):
         raise ValueError(f"未知采集模式: {collector_mode}")
     if type(rank_workers) is not int or rank_workers not in {1, 2, 4}:
         raise ValueError("并行采集数必须为 1、2 或 4")
+    analysis_depth = _resolve_analysis_depth(analysis_depth)
+    if module != "platform":
+        analysis_depth = "fast"
     profile = get_profile(profile_key or FANQIE_LONG.key) if module == "platform" else None
     date_text = requested_date or datetime.date.today().strftime("%Y-%m")
     if not re.fullmatch(r"\d{4}-\d{2}", date_text):
@@ -597,8 +620,8 @@ def create_market_job(requested_date=None, profile_key=None, module="market", co
             raise RuntimeError("已有报告任务在运行")
         profile_value = profile.key if profile else "original-market"
         cur = con.execute(
-            "INSERT INTO market_jobs(status, profile, module, collector_mode, rank_workers) VALUES('queued', ?, ?, ?, ?)",
-            (profile_value, module, collector_mode, rank_workers),
+            "INSERT INTO market_jobs(status, profile, module, collector_mode, rank_workers, analysis_depth) VALUES('queued', ?, ?, ?, ?, ?)",
+            (profile_value, module, collector_mode, rank_workers, analysis_depth),
         )
         job_id = cur.lastrowid
         con.commit()
@@ -611,7 +634,7 @@ def create_market_job(requested_date=None, profile_key=None, module="market", co
     thread = threading.Thread(
         target=_run_market_job,
         args=(job_id, date_text, module, profile.key if profile else None, collector_mode,
-              rank_workers, cancel_event),
+              rank_workers, cancel_event, analysis_depth),
         daemon=True,
         name=f"{module}-job-{job_id}",
     )
@@ -744,6 +767,7 @@ class Handler(SimpleHTTPRequestHandler):
                         module="platform",
                         collector_mode=payload.get("collector_mode") or "http",
                         rank_workers=payload.get("rank_workers", 2),
+                        analysis_depth=payload.get("analysis_depth"),
                     )
                 return self.send_json({"ok": True, "job_id": job_id})
             except Exception as exc:

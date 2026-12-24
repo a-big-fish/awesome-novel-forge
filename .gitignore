@@ -1,6 +1,15 @@
 __pycache__/
 *.pyc
 db/*.db
+db/*.db-wal
+db/*.db-shm
+db/pipeline-artifacts/
+db/pipeline-codex-home/
+db/workspace-snapshots/
 .pytest_cache/
 .lllm_config
 .local-tools/
+.logs/
+.pipeline-runtime/
+# 指向本机 oh-story 的目录联接，按机器不同，用 scripts/link_oh_story.py 重建
+skills/oh-story/

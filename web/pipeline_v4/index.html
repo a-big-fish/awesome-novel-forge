@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>笔阵 · 调查写作发布流水线</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="seal" aria-hidden="true">阵</div>
+        <div><h1>笔阵</h1><p>本地创作流水线</p></div>
+      </div>
+      <nav aria-label="主导航">
+        <button class="nav-item active" data-view="setup"><span>00</span>启动准备</button>
+        <button class="nav-item" data-view="desk"><span>01</span>书桌</button>
+        <button class="nav-item" data-view="proposal"><span>02</span>开书建议 <em>P1</em></button>
+        <button class="nav-item" data-view="writing"><span>03</span>创作 <em>P2</em></button>
+        <button class="nav-item" data-view="review"><span>04</span>审稿 <em>预留</em></button>
+        <button class="nav-item" data-view="release"><span>05</span>发布资料 <em>P3</em></button>
+        <button class="nav-item" data-view="system"><span>06</span>系统诊断</button>
+      </nav>
+      <a class="repo-link" href="https://github.com/a-big-fish/awesome-novel-forge" target="_blank" rel="noopener noreferrer" aria-label="GitHub 官方仓库 awesome-novel-forge">
+        <svg class="repo-icon" viewBox="0 0 16 16" width="18" height="18" role="img" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.2 1.87.86 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A7.995 7.995 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+        <span>GitHub · awesome-novel-forge ↗</span>
+      </a>
+      <div class="side-note">
+        <span class="dot" id="online-dot"></span>
+        <div><strong id="online-label">正在连接</strong><small>仅监听本机回环地址</small></div>
+      </div>
+    </aside>
+
+    <main>
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">PENZHEN / MVP</p>
+          <h2 id="page-title">启动准备</h2>
+        </div>
+        <div class="topbar-actions">
+          <button id="back-to-desk" class="secondary-button" type="button" hidden>← 返回书桌</button>
+          <span class="phase-pill" id="phase-pill">连接中</span>
+        </div>
+      </header>
+
+      <section class="view active" data-panel="setup">
+        <div class="hero setup-hero">
+          <div>
+            <p class="eyebrow">START HERE · 环境向导</p>
+            <h3>先让写作与发布的外部环境<br>真实就绪。</h3>
+            <p class="lede">本页只检测和启动；不伪造进度、不自动填写平台登录。核心项齐全才能可靠调用真实模型，平台项齐全才能完整开书与发布。</p>
+          </div>
+          <div class="hero-mark">准<br>备</div>
+        </div>
+        <div id="setup-summary" class="panel setup-summary">
+          <h3 id="setup-headline">正在检查环境…</h3>
+          <p id="setup-message" class="muted"></p>
+          <div class="action-row"><button id="refresh-setup" class="secondary-button" type="button">重新检查环境</button><span id="setup-refresh-status" class="form-status" role="status"></span></div>
+        </div>
+        <div id="setup-job" class="panel setup-job" hidden>
+          <div class="setup-job-head"><strong id="setup-job-label">环境任务</strong><span id="setup-job-state"></span></div>
+          <progress id="setup-progress" max="100" value="0" aria-label="环境配置进度"></progress>
+          <div class="setup-job-foot"><span id="setup-job-percent">0%</span><span id="setup-job-message"></span></div>
+        </div>
+        <div class="section-head"><h3>核心写作环境</h3><span class="muted">缺任何一项都会阻止真实生成</span></div>
+        <div id="setup-core" class="setup-grid"></div>
+        <div class="section-head"><h3>发布器与平台环境</h3><span class="muted">另需本机发布器依赖、专用 Chrome 和作者本人登录</span></div>
+        <div id="setup-platform" class="setup-grid"></div>
+        <div class="section-head"><h3>三个模块的拆卸边界</h3><span class="muted">可不用调查；也可对某本书不启用发布</span></div>
+        <div id="setup-modules" class="setup-grid"></div>
+        <div id="setup-model-panel" class="panel setup-model">
+          <div class="section-head"><h3>配置模型网关</h3><span class="muted">保存到本地，不在页面回显密钥</span></div>
+          <p class="hint">仅支持项目模型网关（OpenAI-compatible Responses API）。保存会强制 USE_LOCAL_CODEX=false；不会自动下载/扣费。模型名须是网关实际支持的模型。</p>
+          <div class="setup-model-grid">
+            <label>BASEURL<input id="setup-base-url" placeholder="例如 https://gateway.example/v1" autocomplete="off"></label>
+            <label>模型名称<select id="setup-model"><option value="">请先点右侧“获取模型列表”</option></select></label>
+            <label>API Key<input id="setup-api-key" type="password" placeholder="输入新密钥；留空沿用已有密钥" autocomplete="new-password"></label>
+            <div class="setup-model-actions"><button id="fetch-model-list" class="secondary-button" type="button">获取模型列表</button><button id="save-model-config" class="primary-button" type="button">保存模型网关配置</button></div>
+          </div>
+          <p id="setup-model-status" class="form-status" role="status"></p>
+        </div>
+        <div class="panel setup-notes">
+          <h4>为什么需要这些</h4>
+          <p><strong>Python / Node / Codex CLI：</strong>本地 API、固定技能 Gate 与真实模型生成器。模型只通过 Codex CLI 调用，不会因缺失而自动切到 Claude 或官方账号。</p>
+          <p><strong>模型网关：</strong>你的 API Key 只在本机配置中；必填信息不全时生成器会拒绝启动。Daemon 和模型服务费由你自行管理。</p>
+          <p><strong>发布器与 Chrome：</strong>开书、完本计划、批量提交由相邻的 fanqie-auto-publish 执行；平台登录/验证码、作者身份和平台规则只能由你本人在弹出的 Chrome 中处理。</p>
+          <p><strong>可自动安装：</strong>Node 使用 winget（可能弹 UAC）；Codex CLI 使用 npm 固定版本 0.177.3；发布器用已有 Python 创建 venv 并安装 pyproject。安装命令会联网，进度按阶段显示；失败不会假装成功。</p>
+        </div>
+      </section>
+
+      <section class="view" data-panel="desk">
+        <div class="hero">
+          <div>
+            <p class="eyebrow">唯一验收方向</p>
+            <h3>让新作品的前十章，<br>在平台作者端真实可读。</h3>
+            <p class="lede">完本模式 · 平台自动封面 · 三章一批 · 每批核验后继续，累计十章停止。</p>
+          </div>
+          <div class="hero-mark">壹<br>至<br>拾</div>
+        </div>
+        <div class="section-head"><h3>登记新书</h3><span class="muted">P1 · 仅建档与开书建议，不写正文</span></div>
+        <form id="new-book-form" class="new-book-form">
+          <label>书名<input id="new-book-title" name="title" maxlength="80" placeholder="先填写工作书名" required></label>
+          <label>存放位置（已存在的父目录）<span class="input-picker"><input id="new-book-parent" name="parent_directory" placeholder="例如 E:\novels" required><button id="choose-book-parent" class="secondary-button" type="button">选择文件夹</button></span></label>
+          <label>新书文件夹名<input id="new-book-folder" name="folder_name" maxlength="80" placeholder="例如 她不再回头" required></label>
+          <button type="submit" class="primary-button">建立工作目录并登记</button>
+          <label class="publish-choice">交付方式<select id="new-book-publish"><option value="false" selected>仅写作，留在本地（不启用发布模块）</option><option value="true">写作后允许进入发布模块（仍由我手动确认平台动作）</option></select><small>发布模块按书启用；不勾选时，写完十章可停在本地，所有发布资料/平台接口都被拒绝。之后可在发布页启用。</small></label>
+          <p id="new-book-path-preview" class="path-preview">完整工作目录：请填写父目录和新书文件夹名</p>
+          <p id="new-book-status" class="form-status" role="status"></p>
+        </form>
+        <div class="section-head"><h3>生产书籍</h3><span id="book-count" class="muted">—</span></div>
+        <div id="books-empty" class="empty-state" hidden></div>
+        <div id="books-grid" class="books-grid"></div>
+        <div class="section-head"><h3>当前阶段</h3><span class="muted">以验收证据推进，不显示假进度</span></div>
+        <div id="phase-track" class="phase-track"></div>
+      </section>
+
+      <section class="view" data-panel="proposal">
+        <div id="proposal-empty" class="placeholder">
+          <p class="eyebrow">P1 · 开书建议与作者共创</p>
+          <h3>先从一句想法开始</h3>
+          <p>在书桌选择一本新书后，写下你想写的方向。系统只依据你的输入与回答提出创作建议，不调用市场情报、不下载拆书，也不自动写正文。</p>
+          <div class="checks"><span>不依赖市场报告</span><span>模型建议 ≠ 作者确认</span><span>关键问题逐项落版本</span></div>
+        </div>
+        <div id="proposal-workbench" hidden>
+          <div class="proposal-head">
+            <div><p class="eyebrow" id="proposal-book-label">未选择书</p><h3 id="proposal-book-title">开书建议</h3></div>
+            <span id="proposal-version" class="version-tag">尚无草稿</span>
+          </div>
+          <div id="idea-panel" class="panel">
+            <label for="idea-input">作者创作想法</label>
+            <textarea id="idea-input" rows="5" maxlength="6000" placeholder="例如：想写一个女主失去旧身份后主动重建生活的现代故事；偏女频、快节奏，希望标题有反差，不写狗血误会……"></textarea>
+            <div id="market-reference-panel" class="market-reference" hidden>
+              <div class="section-head"><h4>现状分析参考（可选）</h4><span id="market-reference-status" class="muted"></span></div>
+              <p class="hint">来自本机已生成的市场报告结论，会标注来源、报告期与哈希；不调用、不修改市场采集模块。它只是参考，不是作者指令，也不能当平台承诺。</p>
+              <label class="market-use"><input id="use-market-reference" type="checkbox"> 将这份现状结论带入本次开书建议，用于更有针对性的定位</label>
+              <details id="market-reference-details"><summary id="market-reference-title">查看现状分析摘录</summary><pre id="market-reference-excerpt" class="market-excerpt"></pre></details>
+            </div>
+            <div class="action-row">
+              <button id="generate-proposal" class="primary-button" type="button">调用真实 Codex 生成开书建议</button>
+              <span id="generate-status" class="form-status" role="status"></span>
+            </div>
+            <p class="hint">会调用本机 Codex CLI 与模型，可能耗时并产生调用费用；这不是市场情报分析。</p>
+          </div>
+          <div id="proposal-error" class="notice error" role="alert" hidden></div>
+          <div id="proposal-draft" class="proposal-draft"></div>
+        </div>
+      </section>
+
+      <section class="view" data-panel="writing">
+        <div id="writing-empty" class="placeholder">
+          <p class="eyebrow">P2 · 创作</p>
+          <h3>三章一批，核验后继续</h3>
+          <p>先在书桌选择一本已确认开书简报的书。真实 Codex 固定使用项目个人技能与网关配置，在本书工作目录中工作；每批 Gate 通过后，必须由作者或已登记的有界授权签认下一批，累计十章即停。发布资料在“发布资料”页确认。</p>
+        </div>
+        <div id="writing-workbench" hidden>
+          <div class="proposal-head">
+            <div><p class="eyebrow" id="writing-book-label">未选择书</p><h3 id="writing-book-title">创作</h3></div>
+            <span id="writing-status-tag" class="version-tag">—</span>
+          </div>
+          <div id="writing-error" class="notice error" role="alert" hidden></div>
+          <div id="writing-summary" class="panel"></div>
+          <div id="writing-actions" class="action-row"></div>
+          <div id="writing-reply-panel" class="panel" hidden>
+            <label for="writing-reply">回复作者问题／说明续接原因</label>
+            <textarea id="writing-reply" rows="3" placeholder="例如：确认该规划，请只补剩余内容，不写正文。"></textarea>
+          </div>
+          <div id="writing-history"></div>
+        </div>
+      </section>
+
+      <section class="view" data-panel="review">
+        <div class="placeholder review-placeholder">
+          <p class="eyebrow">04 · 审稿 · 入口预留</p>
+          <h3>审稿是独立环节，目前先不做开发</h3>
+          <p>这里保留为后续总编审稿/读稿反馈的入口，当前不提供真实审稿，也不会用模型假装审稿已完成。</p>
+          <div class="boundary-grid">
+            <article><span>规划批准 / 批次 Gate</span><strong>属于“创作”</strong><p>开书规划确认、正文批次审阅继续放在“创作”页，是写作流程内的把关，不是独立审稿产品。</p></article>
+            <article><span>计划中的审稿</span><strong>整稿 / 分卷诊断</strong><p>后续可做人物、主线、节奏、连续性、伏笔与追读问题清单；当前仅为规划，无实现。</p></article>
+            <article><span>作者决定</span><strong>先诊断再修改</strong><p>未来审稿输出问题与依据，不自动改稿、不自动发布、不替代作者决定。</p></article>
+          </div>
+        </div>
+      </section>
+
+      <section class="view" data-panel="release">
+        <div id="release-empty" class="placeholder">
+          <p class="eyebrow">P3 · 正式开书信息（发布资料）</p>
+          <h3>约 20,000 字后才生成并确认</h3>
+          <p>先在书桌选择一本书。只有已通过 Gate 并获批准的十章达到固定技能 20,000 字门槛，才允许调用真实 story-publish 生成资料。平台开书、计划、批量回执与作者端核验由本机发布器工作台完成，本页负责发布资料确认。</p>
+        </div>
+        <div id="release-workbench" hidden>
+          <div class="proposal-head">
+            <div><p class="eyebrow" id="release-book-label">未选择书</p><h3>发布资料与封面提示词</h3></div>
+            <span id="release-status-tag" class="version-tag">—</span>
+          </div>
+          <div id="release-error" class="notice error" role="alert" hidden></div>
+          <div id="release-intro" class="panel">
+            <p id="release-intro-text">尚无发布资料草稿。</p>
+            <div id="release-start-actions" class="action-row"></div>
+          </div>
+          <div id="release-form-panel" hidden>
+            <div class="panel draft-form">
+              <label>书名<input id="rel-title" maxlength="80"></label>
+              <label>作者笔名<input id="rel-pen" maxlength="80"></label>
+              <label>目标读者<input id="rel-audience" maxlength="20"></label>
+              <label>主角 1<input id="rel-p1" maxlength="40"></label>
+              <label>主角 2<input id="rel-p2" maxlength="40"></label>
+              <label>阅读主分类<input id="rel-main" maxlength="80"></label>
+              <label>阅读-主题（顿号分隔）<input id="rel-reading-theme"></label>
+              <label>阅读-角色（顿号分隔）<input id="rel-reading-role"></label>
+              <label>阅读-情节（顿号分隔）<input id="rel-reading-plot"></label>
+              <label>内容-情节<input id="rel-content-plot"></label>
+              <label>内容-情感<input id="rel-content-emotion"></label>
+              <label>内容-人设<input id="rel-content-persona"></label>
+              <label>内容-世界观<input id="rel-content-world"></label>
+              <label class="wide">作品简介（50–500 字）<textarea id="rel-synopsis" rows="6" maxlength="500"></textarea></label>
+              <label class="wide">封面提示词（作者之后可自行生图替换）<textarea id="rel-cover-prompt" rows="5" maxlength="4000"></textarea></label>
+              <p class="hint wide">签约模式：完本模式；封面策略：平台自动生成。保存只改界面草稿，不改原始 story-publish 文件；确认后冻结版本。</p>
+            </div>
+            <div id="release-pending" class="panel"></div>
+            <div class="action-row">
+              <button id="save-release-draft" class="secondary-button" type="button">保存草稿修改</button>
+              <button id="confirm-release" class="primary-button" type="button">确认开书信息并落档</button>
+              <span id="release-status" class="form-status" role="status"></span>
+            </div>
+          </div>
+          <div id="platform-bridge" class="panel" hidden>
+            <div class="section-head"><h4>本机发布器与平台作品</h4><span class="muted">过渡期：原生工作台继续共存</span></div>
+            <div id="platform-status"></div>
+            <div id="platform-actions" class="action-row"></div>
+            <div id="platform-history"></div>
+            <p class="hint">新工作台已能读取连接/作品关联并准备开书表单；真正创建、完本计划和批量提交/作者端核验暂由发布器原生工作台完成。两个入口共用同一后端与持久幂等，不会各建一份书。</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="view" data-panel="system">
+        <div class="section-head"><h3>运行性能</h3><button id="refresh-metrics" class="secondary-button" type="button">刷新指标</button></div>
+        <p class="hint">只读聚合指标：不包含正文、路径、账号或 API Key。当前为进程内自启动累计，重启后清零；首输出延迟尚未做事件级埋点。</p>
+        <div id="metrics-panel" class="metrics-panel">读取中…</div>
+        <div class="section-head"><h3>固定写作技能</h3><span class="ok-tag">完整性已验证</span></div>
+        <div id="skill-card" class="info-card"></div>
+        <div class="section-head"><h3>运行边界</h3></div>
+        <div class="boundary-grid">
+          <article><span>写作用语</span><strong id="skill-label">—</strong><p>个人定制基线，非上游原版；含自定义改动。</p></article>
+          <article><span>前端覆盖</span><strong>P1–P5 已接入桥接</strong><p>新书登记与目录创建、开书建议、创作审阅、发布资料、本机发布器桥接与作者端核验已接入；真实创建/计划/批次写流程仍待端到端验收。</p></article>
+          <article><span>市场模块</span><strong>只读现状参考</strong><p>只读已生成的最新平台雷达长篇报告结论带来源哈希，不调用、不修改采集器或其他市场模块。</p></article>
+          <article><span>生产数据</span><strong id="schema-label">—</strong><p>与 M0 演示库分离；不把示例数据当真实状态。</p></article>
+        </div>
+      </section>
+    </main>
+  </div>
+  <section id="task-console" class="task-console" hidden aria-live="polite">
+    <header>
+      <strong id="task-console-title">任务控制台</strong>
+      <span id="task-console-status">运行中…</span>
+      <span id="task-console-command">等待真实事件…</span>
+      <span class="task-console-actions">
+        <button id="task-console-toggle" class="ghost-button" type="button">收起</button>
+        <button id="task-console-close" class="ghost-button" type="button">关闭</button>
+      </span>
+    </header>
+    <progress id="task-console-progress" max="100"></progress>
+    <pre id="task-console-output">尚未启动任务。</pre>
+  </section>
+  <div id="app-dialog" class="dialog-backdrop" hidden role="alertdialog" aria-modal="true" aria-labelledby="app-dialog-title" aria-describedby="app-dialog-message">
+    <div class="dialog-card">
+      <h3 id="app-dialog-title">操作未完成</h3>
+      <p id="app-dialog-message"></p>
+      <div class="dialog-actions"><button id="app-dialog-secondary" class="secondary-button" type="button" hidden>另一个选择</button><button id="app-dialog-ok" class="primary-button" type="button">我知道了</button></div>
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

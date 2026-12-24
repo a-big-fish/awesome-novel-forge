@@ -13,7 +13,8 @@ import pathlib
 import shutil
 from datetime import datetime
 
-from market.collectors.fanqie import _FONT_MAP_PATH, _decode_rank_title
+from market.collectors.fanqie import _decode_rank_title
+from market.skill_source import font_map_path
 
 
 def _apply_title(fact_file: pathlib.Path, book_id: str, title: str, raw_dir: pathlib.Path) -> int:
@@ -57,10 +58,10 @@ def _apply_title(fact_file: pathlib.Path, book_id: str, title: str, raw_dir: pat
     return changed
 
 
-def reparse(work_dir: pathlib.Path, map_path: pathlib.Path = _FONT_MAP_PATH,
+def reparse(work_dir: pathlib.Path, map_path: pathlib.Path | None = None,
             *, apply: bool = False) -> dict:
     raw_dir = pathlib.Path(work_dir).resolve() / "raw"
-    table = json.loads(pathlib.Path(map_path).read_text(encoding="utf-8"))
+    table = json.loads(pathlib.Path(map_path or font_map_path()).read_text(encoding="utf-8"))
     font_map = {chr(int(code, 16)): char for code, char in table["mapping"].items()}
     resolved, unresolved = [], []
     for path in sorted((raw_dir / "unresolved").rglob("unresolved-*.json")):
@@ -113,7 +114,8 @@ def reparse(work_dir: pathlib.Path, map_path: pathlib.Path = _FONT_MAP_PATH,
 def main() -> None:
     parser = argparse.ArgumentParser(description="用已核验字体表离线重解析番茄标题诊断快照")
     parser.add_argument("work_dir", type=pathlib.Path, help="含 raw 子目录的平台任务工作目录")
-    parser.add_argument("--map", dest="map_path", type=pathlib.Path, default=_FONT_MAP_PATH)
+    parser.add_argument("--map", dest="map_path", type=pathlib.Path, default=None,
+                        help="字体表路径；默认读本机 skill 携带的对照表")
     parser.add_argument("--apply", action="store_true", help="备份并修订原始榜单 Markdown 中的待解析标题")
     args = parser.parse_args()
     result = reparse(args.work_dir, args.map_path, apply=args.apply)

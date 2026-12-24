@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PenZhenBookProposalDraft",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "idea_summary",
+    "directions",
+    "title_candidates",
+    "protagonist",
+    "core_conflict",
+    "world_rules",
+    "opening_hook",
+    "style",
+    "content_boundaries",
+    "questions",
+    "assumptions"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "idea_summary": {"type": "string", "minLength": 1, "maxLength": 2000},
+    "directions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "audience", "genre", "hook", "why_it_fits", "risks"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1, "maxLength": 120},
+          "audience": {"type": "string", "enum": ["男频", "女频", "不限"]},
+          "genre": {"type": "string", "minLength": 1, "maxLength": 80},
+          "hook": {"type": "string", "minLength": 1, "maxLength": 600},
+          "why_it_fits": {"type": "string", "minLength": 1, "maxLength": 600},
+          "risks": {"type": "string", "minLength": 1, "maxLength": 600}
+        }
+      }
+    },
+    "title_candidates": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {"type": "string", "minLength": 1, "maxLength": 80}
+    },
+    "protagonist": {"type": "string", "minLength": 1, "maxLength": 1200},
+    "core_conflict": {"type": "string", "minLength": 1, "maxLength": 1200},
+    "world_rules": {"type": "string", "minLength": 1, "maxLength": 1600},
+    "opening_hook": {"type": "string", "minLength": 1, "maxLength": 1000},
+    "style": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tone", "pov", "pacing", "chapter_hooks", "prose_notes"],
+      "properties": {
+        "tone": {"type": "string", "minLength": 1, "maxLength": 300},
+        "pov": {"type": "string", "minLength": 1, "maxLength": 300},
+        "pacing": {"type": "string", "minLength": 1, "maxLength": 300},
+        "chapter_hooks": {"type": "string", "minLength": 1, "maxLength": 400},
+        "prose_notes": {"type": "string", "minLength": 1, "maxLength": 600}
+      }
+    },
+    "content_boundaries": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {"type": "string", "minLength": 1, "maxLength": 300}
+    },
+    "questions": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "text", "options", "recommended"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,47}$"},
+          "text": {"type": "string", "minLength": 1, "maxLength": 600},
+          "options": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 6,
+            "items": {"type": "string", "minLength": 1, "maxLength": 300}
+          },
+          "recommended": {"type": "string", "minLength": 1, "maxLength": 300}
+        }
+      }
+    },
+    "assumptions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": {"type": "string", "minLength": 1, "maxLength": 400}
+    }
+  }
+}

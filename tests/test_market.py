@@ -28,10 +28,20 @@ from market.collectors.fanqie_reparse import reparse
 from market.profiles import FANQIE_LONG, FANQIE_SHORT, get_profile
 
 
+def font_map_table():
+    """字体对照表随本机 oh-story skill 携带；未安装时跳过相关用例。"""
+
+    from market.skill_source import SkillSourceError, font_map_path
+    try:
+        path = font_map_path()
+    except SkillSourceError as exc:
+        raise unittest.SkipTest(str(exc))
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 class MarketTests(unittest.TestCase):
     def test_female_rank_font_decodes_five_seeded_random_books(self):
-        table = json.loads((pathlib.Path(__file__).resolve().parents[1] / "market" / "collectors" /
-                            "fanqie_font_map.json").read_text(encoding="utf-8"))
+        table = font_map_table()
         font_map = {chr(int(code, 16)): char for code, char in table["mapping"].items()}
         self.assertEqual(len(font_map), 362)
         # 从 360 个去重女频 bookId 中以 Random(20260930) 固定抽取。
@@ -99,7 +109,8 @@ class MarketTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
             with patch("market.collectors.fanqie._fetch_text", side_effect=fake_fetch):
-                result = collect_fanqie_facts(profile, root / "work", root / "logs")
+                # 这条用例验证的是「详情页请求失败」路径本身，显式关闭快读
+                result = collect_fanqie_facts(profile, root / "work", root / "logs", fast_http=False)
             error_log = (root / "logs" / "collector.stderr.log").read_text(encoding="utf-8")
             fact = pathlib.Path(result["fact_files"][0]).read_text(encoding="utf-8")
             self.assertIn("女频阅读榜/古风世情 详情采集失败 bookId=123", error_log)
@@ -114,8 +125,7 @@ class MarketTests(unittest.TestCase):
                                          "author": "宋\ue542\ue542", "abstract": "\ue547\ue52a\ue41e"}]}}
         page = ('<link href="https://lf6-awef.bytetos.com/obj/awesome-font/c/dc027189e0ba4cd.otf">'
                 '<script>window.__INITIAL_STATE__=' + json.dumps(state) + ';</script>')
-        table = json.loads((pathlib.Path(__file__).resolve().parents[1] / "market" / "collectors" /
-                            "fanqie_font_map.json").read_text(encoding="utf-8"))
+        table = font_map_table()
         font_map = {chr(int(code, 16)): char for code, char in table["mapping"].items()}
         profile = SimpleNamespace(key="fanqie-long", display_name="番茄长篇",
                                   collector_script=FANQIE_LONG.collector_script,
@@ -130,7 +140,8 @@ class MarketTests(unittest.TestCase):
             root = pathlib.Path(td)
             with patch("market.collectors.fanqie._fetch_text", side_effect=fake_fetch), \
                  patch("market.collectors.fanqie._load_rank_font_map", return_value=font_map):
-                result = collect_fanqie_facts(profile, root / "work", root / "logs")
+                # 详情页空响应后的字体回退路径：显式关闭快读，先走详情再回退
+                result = collect_fanqie_facts(profile, root / "work", root / "logs", fast_http=False)
             fact = pathlib.Path(result["fact_files"][0]).read_text(encoding="utf-8")
             self.assertIn("### #1 她不是唯一的宋太太", fact)
             self.assertIn("宋太太 · 古风世情", fact)
@@ -199,32 +210,55 @@ class MarketTests(unittest.TestCase):
             )
             self.assertEqual(reparse(work, map_path)["resolved"][0]["title"], "她")
 
-    @unittest.skipUnless(shutil.which("node"), "需要 Node.js 验证前台采集脚本")
-    def test_headed_rank_fallback_uses_same_font_table(self):
-        script = (pathlib.Path(__file__).resolve().parents[1] / "plugins" / "novel-market-scan" /
-                  "skills" / "novel-market-scan" / "scripts" / "fanqie-rank-scraper.js")
-        table_path = pathlib.Path(__file__).resolve().parents[1] / "market" / "collectors" / "fanqie_font_map.json"
-        table = json.loads(table_path.read_text(encoding="utf-8"))
-        environment = {**os.environ, "FANQIE_FONT_MAP_VERIFIED": "1", "FANQIE_FONT_MAP_FILE": str(table_path),
-                       "FANQIE_FONT_SHA256": table["sha256"]}
-        code = ("const s=require(process.argv[1]);const vm=require('vm');"
-                "const t=require(process.argv[2]);"
-                "if(s.decodeRankText('\\uE439\\uE52A\\uE467舟渡',t)!=='何不同舟渡')process.exit(2);"
-                "if(!s.buildBookListJS().includes('rank_title'))process.exit(3);"
-                "const url=vm.runInNewContext(s.buildFontUrlJS(),{document:{documentElement:{outerHTML:"
-                "'<style>url('+t.font_url+')</style>'}}});"
-                "if(JSON.parse(url)!==t.font_url)process.exit(4);")
-        completed = subprocess.run(["node", "-e", code, str(script), str(table_path)],
-                                   env=environment, capture_output=True, text=True, timeout=20)
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        unverified = {key: value for key, value in environment.items()
-                      if not key.startswith("FANQIE_FONT_")}
-        bad_font = ("const s=require(process.argv[1]);"
-                    "global.fetch=async()=>({ok:true,arrayBuffer:async()=>Buffer.from('wrong-font')});"
-                    "s.loadVerifiedFontMap().then(t=>process.exit(t?5:0));")
-        rejected = subprocess.run(["node", "-e", bad_font, str(script)], env=unverified,
-                                  capture_output=True, text=True, timeout=20)
-        self.assertEqual(rejected.returncode, 0, rejected.stderr)
+    def test_profiles_resolve_against_installed_oh_story_skill(self):
+        """规范与采集脚本必须来自本项目的 skills/ 联接，而不是仓库内副本（热更换契约）。"""
+        from market import skill_source
+        try:
+            root = skill_source.skills_root()
+        except skill_source.SkillSourceError as exc:
+            self.skipTest(str(exc))
+        # skills 根必须落在本项目内（skills/oh-story 联接或 skills/ 直连）
+        self.assertEqual(root.parent.parent if root.name != "skills" else root,
+                         skill_source.PROJECT_ROOT)
+        self.assertTrue((root / "story-long-scan" / "SKILL.md").is_file())
+        for profile in (FANQIE_LONG, FANQIE_SHORT):
+            with self.subTest(profile=profile.key):
+                self.assertTrue(profile.skill_path.is_file())
+                self.assertTrue(profile.collector_script.is_file())
+                for path in profile.reference_paths:
+                    self.assertTrue(path.is_file(), path)
+                origin = profile.origin()
+                self.assertEqual(origin["skill"], profile.skill_name)
+                self.assertTrue(origin["resolved_path"])
+        # 项目自有口径留在仓库内，oh-story 规范指向联接目标
+        self.assertIn("prompt", FANQIE_LONG.project_reference_paths[0].parts)
+        self.assertIn("story-long-scan", FANQIE_LONG.skill_reference_paths[0].parts)
+        # 短篇借长篇的番茄采集器（oh-story 把番茄短篇当手动输入平台）
+        self.assertEqual(FANQIE_SHORT.collector_skill_name, "story-long-scan")
+        self.assertEqual(FANQIE_LONG.collector_skill_name, "")
+
+    def test_font_map_lives_in_project_not_upstream_skill(self):
+        """字体表是本项目自己的参考文件，必须落在仓库 skills/references 下。"""
+        from market import skill_source
+        try:
+            path = skill_source.font_map_path()
+        except skill_source.SkillSourceError as exc:
+            self.skipTest(str(exc))
+        self.assertEqual(path, skill_source.PROJECT_FONT_MAP)
+        self.assertTrue(path.is_file())
+        self.assertEqual(path.parent, skill_source.PROJECT_ROOT / "skills" / "references")
+        table = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(len(table["mapping"]), 362)
+
+    def test_skill_paths_are_resolved_on_access_not_at_import(self):
+        """路径必须是属性而非存储字段，否则换 skill 后仍指向旧文件。"""
+        import dataclasses
+        fields = {field.name for field in dataclasses.fields(FANQIE_LONG)}
+        self.assertNotIn("skill_path", fields)
+        self.assertNotIn("reference_paths", fields)
+        self.assertNotIn("collector_script", fields)
+        self.assertIn("skill_name", fields)
+        self.assertIn("skill_reference_relpaths", fields)
 
     def test_headed_snapshot_keeps_new_font_for_later_mapping(self):
         font_bytes = b"next-font-version"
@@ -495,26 +529,51 @@ class MarketTests(unittest.TestCase):
                 server.DB, server.PLATFORM_REPORT_DIR = old_db, old_dir
 
 
-    def test_original_market_and_platform_prompts_are_separate(self):
-        from worker.original_market_runner import PROMPT_FILE as ORIGINAL_PROMPT, SOURCES as ORIGINAL_SOURCES, build_original_prompt
+    def test_original_market_prompt_reads_facts_and_never_urls(self):
+        """市场风向已改为服务侧采集：提示词只能给事实文件，不能再要求模型访问网址。"""
+        from worker.original_market_runner import (PROMPT_FILE as ORIGINAL_PROMPT,
+                                                   SOURCES as ORIGINAL_SOURCES,
+                                                   build_original_prompt)
         from worker.market_runner import PROMPT_FILE, build_task_prompt
         self.assertTrue(ORIGINAL_PROMPT.exists())
-        original = build_original_prompt(ORIGINAL_PROMPT, "2026-09", pathlib.Path("report.md"))
+        manifest = {
+            "status": "partial", "ok_count": 2, "total_count": 3,
+            "fact_files": ["/facts/dashboard.json", "/facts/ranks.json"],
+            "gaps": [{"source_id": "fanqiehub.dashboard.d7", "status": "failed", "error": "TLS"}],
+        }
+        original = build_original_prompt(ORIGINAL_PROMPT, "2026-09", pathlib.Path("report.md"),
+                                         manifest=manifest, digest_path=pathlib.Path("digest.md"))
         for source in ORIGINAL_SOURCES:
-            self.assertIn(source, original)
+            self.assertNotIn(source, original)
+        self.assertNotIn("http", original.lower())
+        self.assertIn("/facts/dashboard.json", original)
+        self.assertIn("digest.md", original)
+        self.assertIn("fanqiehub.dashboard.d7", original)
         self.assertIn("不加载平台雷达", original)
         self.assertNotIn("story-long-scan", original)
 
         platform = build_task_prompt(PROMPT_FILE, "2026-09", pathlib.Path("platform.md"), profile_key="fanqie-long")
         self.assertIn("story-long-scan", platform)
-        self.assertIn("平台雷达集成采集器已经产生客观榜单", platform)
-        self.assertIn("不要重新执行上游文档中的 agent-browser/CDP", platform)
+        self.assertIn("不要访问任何网址", platform)
+        self.assertIn("Phase 4", platform)
+        self.assertIn("L2/L3", platform)
+        self.assertNotIn("必须访问的热点源", platform)
+        self.assertNotIn("fanqiehub.com", platform)
+        self.assertNotIn("FanqieRankTracker", platform)
 
     def test_long_and_short_profiles_use_distinct_story_references(self):
         self.assertEqual(get_profile("fanqie-long"), FANQIE_LONG)
         self.assertEqual(get_profile("fanqie-short"), FANQIE_SHORT)
-        self.assertTrue(any("story-long-scan" in path.name for path in FANQIE_LONG.reference_paths))
-        self.assertTrue(any("story-short-scan" in path.name for path in FANQIE_SHORT.reference_paths))
+        long_skill_refs = {path.name for path in FANQIE_LONG.skill_reference_paths}
+        short_skill_refs = {path.name for path in FANQIE_SHORT.skill_reference_paths}
+        self.assertIn("platform-fanqie.md", long_skill_refs)
+        self.assertIn("real-market-data.md", short_skill_refs)
+        self.assertFalse(long_skill_refs & short_skill_refs)
+        # 项目自有口径必须落在仓库内，不能混进 skill 目录
+        for profile in (FANQIE_LONG, FANQIE_SHORT):
+            for path in profile.project_reference_paths:
+                self.assertEqual(path.parent.name, "profiles")
+                self.assertEqual(path.parent.parent.name, "prompt")
         self.assertEqual(FANQIE_LONG.collector_script, FANQIE_SHORT.collector_script)
 
     def test_short_prompt_separates_facts_from_completion_inference(self):
@@ -533,7 +592,7 @@ class MarketTests(unittest.TestCase):
         self.assertIn("story-short-scan", prompt)
         self.assertIn(str(fact), prompt)
         self.assertIn("不得伪造完读率", prompt)
-        self.assertIn("情绪热度", prompt)
+        self.assertIn("情绪排行", prompt)
 
     def test_collector_writes_manifest_and_only_archives_facts(self):
         with tempfile.TemporaryDirectory() as td:
@@ -547,7 +606,9 @@ class MarketTests(unittest.TestCase):
 
             manifest = collect_fanqie_facts(FANQIE_LONG, root / "work", root / "logs", run_command=fake_run)
             self.assertEqual(manifest["status"], "ok")
-            self.assertEqual(manifest["upstream_version"], "0.7.10")
+            # 清单必须记录本次实际使用的 skill 来源（热更换可回溯），不再写死版本号
+            self.assertEqual(manifest["upstream_strategy_version"], FANQIE_LONG.skill_name)
+            self.assertTrue(manifest["skill_origin"].get("resolved_path"))
             self.assertEqual(len(manifest["fact_files"]), 1)
             self.assertTrue((root / "work" / "raw" / "collection-manifest.json").exists())
             self.assertTrue((root / "logs" / "collector.stdout.log").exists())
@@ -564,6 +625,30 @@ class MarketTests(unittest.TestCase):
         self.assertEqual(codex_activity({"type": "item.started", "item": {"type": "web_search"}}), "正在执行:web_search")
         self.assertEqual(codex_activity({"type": "turn.completed", "usage": {"total_tokens": 42}}), "回合完成,tokens:42")
 
+
+    def test_total_tokens_from_log_falls_back_to_input_plus_output(self):
+        """codex 的 turn.completed 只给 input/output tokens,缺回退会让成本统计恒为 0。"""
+        from worker.market_runner import total_tokens_from_log
+        with tempfile.TemporaryDirectory() as td:
+            log = pathlib.Path(td) / "codex.jsonl"
+            log.write_text("\n".join([
+                json.dumps({"type": "thread.started", "thread_id": "abc"}),
+                "not-json",
+                json.dumps({"type": "turn.completed",
+                            "usage": {"input_tokens": 3640331, "cached_input_tokens": 3450112,
+                                      "output_tokens": 22774}}),
+            ]), encoding="utf-8")
+            self.assertEqual(total_tokens_from_log(log), 3663105)
+
+            explicit = pathlib.Path(td) / "explicit.jsonl"
+            explicit.write_text(json.dumps(
+                {"type": "turn.completed", "usage": {"total_tokens": 42}}), encoding="utf-8")
+            self.assertEqual(total_tokens_from_log(explicit), 42)
+
+    def test_total_tokens_from_log_handles_missing_file(self):
+        from worker.market_runner import total_tokens_from_log
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(total_tokens_from_log(pathlib.Path(td) / "absent.jsonl"), 0)
 
     def test_mock_runner_emits_activity_and_log_path(self):
         with tempfile.TemporaryDirectory() as td:

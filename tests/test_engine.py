@@ -35,6 +35,16 @@ class TestBatchEngine(unittest.TestCase):
         self.assertIsNotNone(ap)
         self.assertIn("轮数", json.loads(ap["payload_json"])["reason"])
 
+    def test_unsupported_reject_halts_instead_of_spinning(self):
+        """MVP 只确认不驳回:rejected 应停在人工门,不能空转到 max_steps 报错。"""
+        ap = state.pending_approval(self.con, self.wf_id)
+        state.decide_approval(self.con, ap["id"], "rejected", "不支持驳回")
+        st = BatchEngine(self.con, dict(self.con.execute(
+            "SELECT * FROM books WHERE id=?", (self.book_id,)).fetchone()),
+            self._wf(), MockRunner()).run_until_halt(max_steps=5)
+        self.assertEqual(st, "waiting_approval")
+        self.assertEqual(self._wf()["state"], "waiting_approval")
+
     def test_approve_confirms_batch_and_reaches_done(self):
         ap = state.pending_approval(self.con, self.wf_id)
         state.decide_approval(self.con, ap["id"], "approved", "确认本批")

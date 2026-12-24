@@ -1,0 +1,14 @@
+name: ci
+on:
+  push:
+  pull_request:
+jobs:
+  no-secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reject committed secret-looking files
+        run: |
+          if git ls-files | grep -Eq '(^|/)(\.lllm_config|\.env|pipeline\.db|.*\.sqlite3?)$'; then
+            echo "A secret/config/database file is tracked; remove it and rotate any key."; exit 1
+          fi

@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "snapshot_id": "oh-story-personal-dev@8b187a7aa68ac38da1741985dde9a8c0d11d5afb",
+  "display_name": "oh-story-personal-dev 个人定制基线",
+  "personal_fork": true,
+  "upstream_notice": "非上游原版 oh-story，含个人开发分支的自定义改动。",
+  "declared_version": "0.13.4",
+  "source_repository": "E:\\Practice\\oh-story-personal-dev",
+  "source_branch": "codex/personal-dev",
+  "source_commit": "8b187a7aa68ac38da1741985dde9a8c0d11d5afb",
+  "skills_tree": "cf6a3a4833063296de1734555c44391f99731b38",
+  "upstream_base_commit": "e3cee31c1eeb40e1060dc7a48c302d1d60303ff5",
+  "upstream_source": "zenstory-ai/oh-story-claudecode",
+  "license": "MIT (UPSTREAM_LICENSE)",
+  "customizations": [
+    "写作 AI 风险及雷点总结（review-memory），并与审稿/去味流程联动",
+    "正文段间空行、段首两个全角空格的格式规则",
+    "移除自动卷目录识别与自动存储迁移；正文按平铺结构维护"
+  ],
+  "manifest": "skills.sha256.json",
+  "source_doc": "PERSONAL-DEVELOPMENT.md"
+}

@@ -16,13 +16,16 @@ import threading
 import time
 from datetime import datetime
 
+from market.collectors.hot_sources import collect_hot_sources, write_digest
 from market.model_config import require_model_config
 from worker.market_runner import (
     MODEL_API_KEY_ENV,
+    analysis_sandbox_args,
     codex_activity,
     configured_models,
     model_process_env,
     model_provider_args,
+    total_tokens_from_log,
 )
 
 
@@ -58,17 +61,38 @@ def validate_original_report(path):
         )
 
 
-def build_original_prompt(prompt_path, date_text, report_path, work_dir=None):
+def build_original_prompt(prompt_path, date_text, report_path, work_dir=None,
+                          manifest=None, digest_path=None):
+    """装配市场风向任务提示词。
+
+    采集已由服务侧完成，因此这里只给事实文件与摘要，**不再要求模型访问网址**。
+    """
+
     system_prompt = pathlib.Path(prompt_path).read_text(encoding="utf-8")
     work_dir = pathlib.Path(work_dir or (pathlib.Path(report_path).parent / "work" / date_text / "market"))
+    manifest = manifest or {}
+    facts = [str(path) for path in manifest.get("fact_files") or []]
+    gaps = manifest.get("gaps") or []
+    fact_block = "\n".join(f"- {path}" for path in facts) or "- 无：所有来源均失败，只能写数据缺口"
+    gap_block = "\n".join(
+        f"- {gap.get('source_id')}：{gap.get('status')}"
+        + (f"（{gap.get('error')}）" if gap.get("error") else "")
+        for gap in gaps
+    ) or "- 无"
     return "\n\n".join(
         [
             system_prompt,
             f"目标日期：{date_text}",
             "这是“市场风向”模块：只执行项目原有的市场调研方法，不加载平台雷达中的番茄长篇/短篇借鉴策略。",
-            "必须优先访问的热点源：",
-            *[f"- {url}" for url in SOURCES],
-            "本次调研工作区（中间文件只写 raw/、scripts/、digests/）：",
+            "本期外部来源已由服务侧采集器抓取完成，**不要访问任何网址**；只读下面列出的事实文件。",
+            f"采集状态：{manifest.get('status', 'unknown')}"
+            f"（成功 {manifest.get('ok_count', 0)}/{manifest.get('total_count', 0)}）",
+            "本次采集的事实文件（原始响应，只读）：",
+            fact_block,
+            f"结构化摘要（优先读这一份）：{digest_path or '（无）'}",
+            "本期数据缺口（必须在报告中标明，且不得据此编造结论）：",
+            gap_block,
+            "本次调研工作区（中间文件只写 scripts/、digests/，不要改动 raw/）：",
             str(work_dir),
             "请把最终报告写入这个绝对路径，不要在终端重复输出全文：",
             str(report_path),
@@ -102,7 +126,7 @@ class OriginalMarketRunner:
         base_stderr_path.parent.mkdir(parents=True, exist_ok=True)
         staged_report.unlink(missing_ok=True)
 
-        prompt = build_original_prompt(self.prompt_path, date_text, staged_report, work_dir)
+        prompt = None  # 采集成功后再装配
         model_config = require_model_config()
         use_local_codex = bool(model_config.get("USE_LOCAL_CODEX", False))
         models = [None] if use_local_codex else configured_models(model_config)
@@ -120,6 +144,23 @@ class OriginalMarketRunner:
         if on_event and use_local_codex:
             on_event("市场风向：使用本机 Codex CLI 默认配置")
 
+        if on_event:
+            on_event("市场风向：服务侧采集外部热点来源")
+        collected = collect_hot_sources(
+            work_dir,
+            on_event=on_event,
+            cancel_event=job.get("cancel_event"),
+        )
+        manifest = collected["manifest"]
+        digest_path = write_digest(work_dir, collected["payloads"], manifest)
+        if on_event:
+            on_event(f"市场风向：采集完成 {manifest['ok_count']}/{manifest['total_count']}，"
+                     f"摘要={digest_path}")
+        prompt = build_original_prompt(
+            self.prompt_path, date_text, staged_report, work_dir,
+            manifest=manifest, digest_path=digest_path,
+        )
+
         for attempt, model_name in enumerate(models, start=1):
             staged_report.unlink(missing_ok=True)
             last_message.unlink(missing_ok=True)
@@ -136,14 +177,7 @@ class OriginalMarketRunner:
                 )
             )
             provider_args = [] if use_local_codex else model_provider_args(model_config, model_name)
-            permission_args = [] if use_local_codex else [
-                "--sandbox",
-                "workspace-write",
-                "-c",
-                "sandbox_workspace_write.network_access=true",
-                "-c",
-                'windows.sandbox="unelevated"',
-            ]
+            permission_args = analysis_sandbox_args()
             if on_event:
                 label = "本机默认模型" if use_local_codex else (
                     f"主模型 {model_name}" if attempt == 1 else f"备用模型 {attempt - 1} {model_name}"
@@ -258,26 +292,7 @@ class OriginalMarketRunner:
                         source="stderr",
                     )
 
-        tokens = 0
-
-        def walk_usage(value):
-            nonlocal tokens
-            if isinstance(value, dict):
-                usage = value.get("total_token_usage") or value.get("usage") or {}
-                if isinstance(usage, dict) and usage.get("total_tokens") is not None:
-                    tokens = max(tokens, int(usage["total_tokens"] or 0))
-                for child in value.values():
-                    walk_usage(child)
-            elif isinstance(value, list):
-                for child in value:
-                    walk_usage(child)
-
-        if active_log_path.exists():
-            for line in active_log_path.read_text(encoding="utf-8", errors="replace").splitlines():
-                try:
-                    walk_usage(json.loads(line))
-                except Exception:
-                    pass
+        tokens = total_tokens_from_log(active_log_path) if active_log_path.exists() else 0
 
         last_message.unlink(missing_ok=True)
         return {
@@ -289,6 +304,14 @@ class OriginalMarketRunner:
             "stderr_path": str(active_stderr_path),
             "model": "local-codex-default" if use_local_codex else model_name,
             "model_attempts": attempt,
+            "manifest_path": manifest.get("manifest_path", ""),
+            "digest_path": str(digest_path),
+            "collection": {
+                "status": manifest.get("status"),
+                "ok_count": manifest.get("ok_count"),
+                "total_count": manifest.get("total_count"),
+                "gaps": manifest.get("gaps") or [],
+            },
         }
 
 

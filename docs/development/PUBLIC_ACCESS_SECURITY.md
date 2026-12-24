@@ -1,0 +1,42 @@
+# 公网访问与多用户安全边界（设计，不是已启用）
+
+状态：2026-12-24 仅完成方案与 GitHub 仓库准备；**未开启任何公网入口，未部署沙箱/登录/指标面板**。
+
+## 不可直接暴露的现状
+
+- `python -m pipeline.server` 只绑定回环地址，写请求有同源 `X-Pipeline-Session` 和 `Idempotency-Key`，但这只防普通跨站，不是用户登录或授权系统。
+- 进程与作者本人同 Windows 账号；模型可以执行 shell、读写该账号可访问的目录。前端的目录校验不是操作系统沙箱。
+- 启动准备页可以安装软件、修改模型网关、启动发布器；发布器可操作真实平台账号。朋友不应拥有这些权限。
+- 在没有后端鉴权、角色隔离和文件系统隔离前，禁止把 8650 暴露到公网或 Tailscale 共享网络。
+
+## 推荐的最小公网方案（下一阶段实现）
+
+1. **入口**：Cloudflare Tunnel，不开放路由器端口；`cloudflared tunnel route dns` 把 `hunaochufang.xyz` 的子域指向本机回环服务。Cloudflare Access 只允许指定朋友邮箱/一次性验证码，并对所有路径生效。无需“全公开”的登录页可由 Access 处理。
+2. **两个角色**：
+   - 作者（本机）：完整能力，含设置、发布资料、发布器、核验、安装；
+   - 朋友（公网）：仅创建/编辑 `E:\\novels\\remote` 内的项目、开书建议、写作/审稿、读性能；不能访问设置、模型 Key、发布器、诊断原始日志。
+3. **真正隔离执行**：不要以作者 Windows 账号运行公网 agent。使用独立 VM/容器/低权限系统用户，唯一可写的业务挂载是 `E:\\novels\\remote`，代码与固定技能只读挂载，另给独立临时目录；不挂载个人目录、Cookie、`.lllm_config`、发布器、生产 DB。
+4. **应用层第二道门**：添加服务端 allowed roots（例如 `PIPELINE_REMOTE_ROOT=E:\\novels\\remote`，规范化 realpath 后拒绝出来），统一约束所有 pick/create/detail/write/read/artifact/console/import 路径；对 shell/工具执行也要限制到同一根，不能只在浏览器检查。
+5. **凭据与网络**：公网进程使用只读代理或独立受限 API Key，设置每日额度；屏蔽子进程向外网任意连接，平台发布器不进入该环境。日志、错误、导出不得返回 Key/Cookie/完整正文。
+6. **审计与备份**：记录谁在何时调用哪些路由，备份只留在作者侧；朋友本地稿可下载/导出，但不删除作者数据。
+
+### Cloudflare 操作清单（待做，不要现在执行）
+
+- 安装 `cloudflared`，`cloudflared tunnel login`；
+- `cloudflared tunnel create novel-forge`，写本地 config，ingress 指向 `http://127.0.0.1:8650`；
+- 在 Cloudflare DNS 为子域建立 tunnel；在 Access 建只允许朋友邮箱的 application；
+- 应用侧必须先完成角色隔离、目录根限制与独立运行账号，再启用 tunnel；
+- 本地仍可单独用 `http://127.0.0.1:8650/`；禁止 `--host 0.0.0.0` 或直接端口转发。
+
+## GitHub
+
+- 已配置本地 remote `origin https://github.com/a-big-fish/awesome-novel-forge.git`，**未 push**。
+- 已加 `.github/ISSUE_TEMPLATE/*`、PR 模板和拒绝提交配置/数据库的 CI。
+- 当前工作树有大量并行改动；不能把它们混为一个提交。推送前需要：确认 `.lllm_config`、Cookie、`db/pipeline.db`、`.local-tools` 从未进入历史；扫描历史敏感信息；若曾暴露立即轮换 Key；再拆分、审阅、提交、推送。
+- 本文件与模板不包含任何真实密钥或正文。
+
+## 性能面板（下一步）
+
+- 公开只读指标建议：各 API 路由延迟/错误率、Codex 首输出/首字延迟与总耗时、Gate 通过率、提案生成耗时、发布器任务耗时、队列数与失败分类。
+- 指标不得含正文、路径、Key、账号、任务原始命令；仅聚合数。
+- 无用户权限的只读面板是产品要求，但与上面的管理员路径必须分开；当前尚未实现真实埋点或面板。

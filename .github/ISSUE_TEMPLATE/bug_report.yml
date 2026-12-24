@@ -1,0 +1,54 @@
+name: "Bug / 操作失败"
+description: "报告一个可复现的问题；请先移除所有密钥、Cookie、完整私有正文和个人路径。"
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "感谢反馈。安全漏洞请走 Security Advisory，不要公开贴敏感信息。"
+  - type: dropdown
+    id: module
+    attributes:
+      label: 模块
+      options:
+        - 启动准备 / 模型网关
+        - 书桌 / 目录文件
+        - 开书建议 / 现状分析
+        - 创作 / Gate / 审阅 / 续写
+        - 发布资料 / 发布器桥接
+        - 控制台 / 性能 / 安装
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际发生了什么
+      description: "页面按钮、错误原文、任务 ID（run-/pubop-）或操作时间。"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 你期望发生什么
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: "1. 启动…… 2. 点击……"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / 提交
+      placeholder: "页面显示版本，例如 0.4.0"
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私确认
+      options:
+        - label: "我已删除 API Key、Cookie、密码、完整私有正文和个人文件路径。"
+          required: true

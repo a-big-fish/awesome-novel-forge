@@ -1,0 +1,28 @@
+name: "产品建议 / 新需求"
+description: "提一个可讨论的产品改进；不要附带私有稿件或凭据。"
+title: "[idea] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 遇到的问题 / 使用场景
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 希望怎样改变
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 你的取舍或替代方案
+  - type: checkboxes
+    id: boundaries
+    attributes:
+      label: 边界确认
+      options:
+        - label: "这不会要求自动绕过平台登录、爆款保证或越权扩写超过十章。"
+          required: true
