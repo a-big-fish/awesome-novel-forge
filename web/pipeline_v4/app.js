@@ -1,6 +1,6 @@
 (() => {
   "use strict";
-  const state = { health: null, overview: null, capabilities: null, session: "", activeBookId: "", bookDetail: null, publisherInfo: null, setup: null, busy: false, marketInfo: undefined, marketReports: null, marketReportId: "", errorCatalog: [], modelsFetchedOnce: false, reviewRunId: "", reviewBundle: null };
+  const state = { health: null, overview: null, capabilities: null, session: "", activeBookId: "", bookDetail: null, publisherInfo: null, setup: null, busy: false, marketInfo: undefined, marketReports: null, marketReportId: "", marketGenerating: false, errorCatalog: [], modelsFetchedOnce: false, reviewRunId: "", reviewBundle: null };
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议", market: "市场风向", writing: "创作", review: "审稿", release: "发布资料", system: "系统诊断" };
@@ -588,6 +588,30 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
         body.append(node("pre", "pre-wrap market-report-content", report.content));
       }
     } catch (error) { list.textContent = `市场报告读取失败：${error.message}`; }
+  }
+
+  async function generateMarketReport() {
+    if (state.marketGenerating) return;
+    const button = $("#market-generate"), status = $("#market-job-status");
+    state.marketGenerating = true; button.disabled = true;
+    try {
+      const result = await api("/market/generate", { method: "POST", body: {} });
+      const jobId = result.job_id;
+      status.textContent = `旧市场任务 #${jobId} 已开始…`;
+      for (let i = 0; i < 900; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        const stateData = await api("/market/legacy-state");
+        const job = (stateData.jobs || []).find((item) => String(item.id) === String(jobId));
+        if (job) status.textContent = `旧市场任务 #${jobId} · ${job.phase || job.status}${job.activity ? " · " + job.activity : ""}`;
+        if (job && ["done", "failed", "cancelled"].includes(job.status)) {
+          if (job.status !== "done") throw new Error(job.error || `旧市场任务${job.status}`);
+          state.marketReports = null; await loadMarketReports(); status.textContent = "旧市场报告已更新"; return;
+        }
+      }
+      throw new Error("市场任务轮询超时；请回到旧市场工作台查看");
+    } catch (error) {
+      status.textContent = `生成失败：${error.message}`;
+    } finally { state.marketGenerating = false; button.disabled = false; }
   }
 
   function renderMarketReference() {
@@ -1716,6 +1740,7 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
   $("#save-model-config").addEventListener("click", (event) => runExclusive(event.currentTarget, saveModelGateway));
   $("#fetch-model-list").addEventListener("click", (event) => runExclusive(event.currentTarget, fetchModelList));
   $("#refresh-metrics").addEventListener("click", loadMetrics);
+  $("#market-generate").addEventListener("click", generateMarketReport);
   $("#back-to-desk").addEventListener("click", () => runExclusive($("#back-to-desk"), backToDesk));
   $("#task-console-toggle").addEventListener("click", () => {
     const panel = $("#task-console");

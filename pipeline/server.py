@@ -344,6 +344,16 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
             return self.send_json({"available": reference is not None, "reference": reference})
         if parsed.path == "/api/pipeline/market/reports":
             return self.send_json({"reports": market_report_library()})
+        if parsed.path == "/api/pipeline/market/legacy-state":
+            if self.server.remote_policy:
+                return self._send_error(AuthorizationError("远程实例不提供市场生成代理"))
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:8642/api/market", timeout=4) as response:
+                    old = json.loads(response.read().decode("utf-8"))
+                jobs = [{k: job.get(k) for k in ("id", "status", "phase", "activity", "error")} for job in old.get("jobs", [])[:10]]
+                return self.send_json({"jobs": jobs, "available": True})
+            except Exception:
+                return self.send_json({"jobs": [], "available": False, "error": "旧市场工作台 8642 未运行"}, 503)
         match = re.fullmatch(r"/api/pipeline/consoles/(proposal|writing|release)/([A-Za-z0-9._-]+)", parsed.path)
         if match:
             kind, identifier = match.group(1), match.group(2)
@@ -416,6 +426,17 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
             if parsed.path == "/api/pipeline/setup/actions":
                 job = self.server.setup_manager.start(str(body.get("action", "")), request_id=key)
                 return self.send_json(job, 202)
+            if parsed.path == "/api/pipeline/market/generate":
+                if self.server.remote_policy:
+                    raise AuthorizationError("远程实例不提供市场生成代理")
+                try:
+                    request = urllib.request.Request("http://127.0.0.1:8642/api/market/generate", data=b"{}",
+                                                      headers={"Content-Type": "application/json"}, method="POST")
+                    with urllib.request.urlopen(request, timeout=10) as response:
+                        result = json.loads(response.read().decode("utf-8"))
+                    return self.send_json(result, 202)
+                except Exception as exc:
+                    raise ConflictError("旧市场工作台（127.0.0.1:8642）不可用；未在新的工作台重造采集器") from exc
             match = re.fullmatch(r"/api/pipeline/setup/jobs/([A-Za-z0-9._-]+)/cancel", parsed.path)
             if match:
                 return self.send_json(self.server.setup_manager.cancel(match.group(1)))

@@ -149,8 +149,8 @@
       </section>
 
       <section class="view" data-panel="market">
-        <div class="section-head"><div><p class="eyebrow">03 · 市场风向 · 只读整合</p><h3>已有市场报告</h3></div><span class="muted">不改市场采集模块；不自动生成新报告</span></div>
-        <p class="hint">读取旧市场风向与平台雷达已落盘的 Markdown 报告。开书建议中的“现状分析参考”仍是另一条可选引用，使用哪份报告不会自动混用。</p>
+        <div class="section-head"><div><p class="eyebrow">03 · 市场风向 · 本机旧服务接入</p><h3>市场风向与平台雷达报告</h3></div><div class="action-row"><span id="market-job-status" class="muted"></span><button id="market-generate" class="primary-button" type="button">用旧市场工作台生成最新报告</button></div></div>
+        <p class="hint">报告读取自本机旧市场工作台已落盘文件；“生成最新报告”只是代理到已运行的旧市场服务（127.0.0.1:8642），新工作台不重写采集器。开书建议里的“现状分析参考”是单独可选的引用，不会自动混用。</p>
         <div class="market-library">
           <div id="market-report-list" class="market-report-list">正在读取报告…</div>
           <article id="market-report-body" class="panel market-report-body"><p class="hint">请选择左侧报告。</p></article>
