@@ -1376,15 +1376,17 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
 
   function renderSetupJob(job) {
     const panel = $("#setup-job");
+    state.setupJobId = job.id;
     panel.hidden = false;
     $("#setup-job-label").textContent = job.label || "环境任务";
-    const names = { queued: "排队中", running: "执行中", succeeded: "已完成", failed: "失败" };
+    const names = { queued: "排队中", running: "执行中", succeeded: "已完成", failed: "失败", cancelled: "已终止" };
     $("#setup-job-state").textContent = names[job.state] || job.state;
     $("#setup-progress").value = job.progress || 0;
     $("#setup-job-percent").textContent = `${job.progress || 0}%`;
     $("#setup-job-message").textContent = job.message || "";
     panel.classList.toggle("failed", job.state === "failed");
     panel.classList.toggle("done", job.state === "succeeded");
+    $("#setup-job-cancel").hidden = !["queued", "running"].includes(job.state);
   }
 
   async function pollSetupJob(jobId) {
@@ -1629,6 +1631,12 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
   $("#choose-book-parent").addEventListener("click", (event) => runExclusive(event.currentTarget, chooseBookParent));
   $("#new-book-folder").addEventListener("input", updateWorkspacePreview);
   $("#refresh-setup").addEventListener("click", refreshSetup);
+  $("#setup-job-cancel").addEventListener("click", async () => {
+    if (!state.setupJobId) return;
+    try {
+      renderSetupJob(await api(`/setup/jobs/${state.setupJobId}/cancel`, { method: "POST", body: {} }));
+    } catch (error) { $("#setup-refresh-status").textContent = `终止失败：${error.message}`; }
+  });
   $("#start-all-setup").addEventListener("click", (event) => startAllSetup(event.currentTarget));
   $("#save-model-config").addEventListener("click", (event) => runExclusive(event.currentTarget, saveModelGateway));
   $("#fetch-model-list").addEventListener("click", (event) => runExclusive(event.currentTarget, fetchModelList));

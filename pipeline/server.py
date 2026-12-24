@@ -392,6 +392,9 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
             if parsed.path == "/api/pipeline/setup/actions":
                 job = self.server.setup_manager.start(str(body.get("action", "")), request_id=key)
                 return self.send_json(job, 202)
+            match = re.fullmatch(r"/api/pipeline/setup/jobs/([A-Za-z0-9._-]+)/cancel", parsed.path)
+            if match:
+                return self.send_json(self.server.setup_manager.cancel(match.group(1)))
             if parsed.path == "/api/pipeline/books":
                 payload = {"title": body.get("title", ""), "directory": body.get("directory", ""),
                            "publish_enabled": body.get("publish_enabled") is True}

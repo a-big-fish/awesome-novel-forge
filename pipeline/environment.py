@@ -13,17 +13,24 @@ import time
 import urllib.request
 import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
 
 from .codex_runtime import DEFAULT_CONFIG, load_codex_runtime
 from .errors import ConflictError, NotFoundError, ValidationError
 from .publisher_http import HttpPublisherGateway
+from .process_utils import terminate_process_tree
 from .store import ROOT, now
 
 MIN_NODE_MAJOR = 18
 CODEX_PACKAGE = os.environ.get("PEN_CODEX_NPM_SPEC", "@openai/codex@0.177.3")
 SETUP_EXECUTOR = "环境配置"
+_setup_context = threading.local()
+
+
+class SetupCancelled(Exception):
+    pass
 
 
 def _which(name: str) -> str | None:
@@ -34,11 +41,24 @@ def _which(name: str) -> str | None:
 def _run(args: list[str], *, cwd: Path | None = None, timeout: float = 120, env: dict | None = None):
     kwargs = {}
     if os.name == "nt":
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-    return subprocess.run(
-        args, cwd=str(cwd) if cwd else None, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=timeout, env=env, check=False, **kwargs,
-    )
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    proc = subprocess.Popen(args, cwd=str(cwd) if cwd else None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=env, **kwargs)
+    manager = getattr(_setup_context, "manager", None); job_id = getattr(_setup_context, "job_id", None)
+    if manager and job_id:
+        with manager.lock: manager.processes[job_id] = proc
+    try:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            terminate_process_tree(proc)
+            proc.communicate()
+            raise RuntimeError("环境命令超时，已终止对应子进程树")
+        if manager and job_id and manager.cancel_events[job_id].is_set(): raise SetupCancelled()
+        return SimpleNamespace(returncode=proc.returncode, stdout=out, stderr=err)
+    finally:
+        if manager and job_id:
+            with manager.lock: manager.processes.pop(job_id, None)
 
 
 def _tail(text: str, limit: int = 1600) -> str:
@@ -314,6 +334,8 @@ class SetupActionManager:
         self.jobs: dict[str, dict[str, Any]] = {}
         self.keys: dict[str, str] = {}
         self.lock = threading.Lock()
+        self.processes: dict[str, subprocess.Popen] = {}
+        self.cancel_events: dict[str, threading.Event] = {}
 
     def get(self, job_id: str) -> dict[str, Any]:
         with self.lock:
@@ -330,6 +352,7 @@ class SetupActionManager:
             job_id = f"setup-{len(self.jobs) + 1}-{int(time.time() * 1000)}"
             self.jobs[job_id] = {"id": job_id, "action": action, "label": self.environment.actions[action],
                                  "state": "queued", "progress": 2, "message": "已排队", "log": "", "created_at": now()}
+            self.cancel_events[job_id] = threading.Event()
             self.keys[request_id] = job_id
         threading.Thread(target=self._run, args=(job_id,), daemon=True, name="penzhen-setup").start()
         return self.get(job_id)
@@ -339,12 +362,35 @@ class SetupActionManager:
 
     def _run(self, job_id: str) -> None:
         action = self.jobs[job_id]["action"]
+        _setup_context.manager = self; _setup_context.job_id = job_id
         try:
             self._update(job_id, state="running", progress=12, message="开始检查并执行…")
             result = self._perform(action)
             self._update(job_id, state="succeeded", progress=100, message=result, finished_at=now())
         except Exception as exc:
-            self._update(job_id, state="failed", progress=100, message=f"失败：{exc}", finished_at=now())
+            if self.cancel_events[job_id].is_set() or isinstance(exc, SetupCancelled):
+                self._update(job_id, state="cancelled", progress=100, message="已终止；本任务启动的子进程树已清理", finished_at=now())
+            else:
+                self._update(job_id, state="failed", progress=100, message=f"失败：{exc}", finished_at=now())
+        finally:
+            stuck = self.processes.pop(job_id, None)
+            if stuck is not None and stuck.poll() is None:
+                terminate_process_tree(stuck)
+            try: del _setup_context.manager; del _setup_context.job_id
+            except AttributeError: pass
+
+    def cancel(self, job_id: str) -> dict[str, Any]:
+        with self.lock:
+            if job_id not in self.jobs: raise NotFoundError("环境任务不存在")
+            job = self.jobs[job_id]
+            if job["state"] not in {"queued", "running"}: return dict(job)
+            self.cancel_events[job_id].set()
+            proc = self.processes.get(job_id)
+            if job["state"] == "queued": self._update(job_id, state="cancelled", progress=100, message="已取消排队", finished_at=now())
+        if proc is not None:
+            terminate_process_tree(proc)
+            self._update(job_id, message="正在终止子进程树…")
+        return self.get(job_id)
 
     def _perform(self, action: str) -> str:
         env = self.environment
@@ -383,10 +429,15 @@ class SetupActionManager:
             if os.name == "nt": kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
             proc = subprocess.Popen([str(py), "-m", "fanqie", "web", "--port", "8770", "--workspace", str(env.root.parent),
                                      "--data-dir", str(env.publisher_dir / ".fanqie" / "web-recovery-preview"), "--no-open-browser"], **kwargs)
+            job_id = self._find_job(action)["id"]
+            with self.lock: self.processes[job_id] = proc
             self._find_job(action)["progress"] = 55; self._find_job(action)["message"] = "发布器进程已启动，等待健康检查…"
             for _ in range(30):
                 time.sleep(0.5)
-                if env._http_json(env.publisher_url + "/api/bootstrap"): return f"发布器已启动（PID {proc.pid}）"
+                if self.cancel_events[job_id].is_set(): raise SetupCancelled()
+                if env._http_json(env.publisher_url + "/api/bootstrap"):
+                    with self.lock: self.processes.pop(job_id, None)
+                    return f"发布器已启动（PID {proc.pid}）"
             raise RuntimeError("发布器尚未响应，请查看 .pipeline-runtime/setup-publisher.log")
         if action == "start_browser":
             py = env.publisher_dir / ".venv" / "Scripts" / "python.exe"
