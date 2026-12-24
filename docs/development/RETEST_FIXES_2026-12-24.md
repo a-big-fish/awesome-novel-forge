@@ -34,4 +34,5 @@
 - 确认摘要来源更正：已确认开书简报现在显示本版实际使用的现状报告标题、报告期、SHA-256 前缀；未使用参考时才写纯作者想法路径，不再硬编码“市场情报引用：无”。
 - 13:35 试跑修正：规划输入框移到操作按钮上方；check_failed 中“模型信封无效”不再显示为 Gate 阻断，标签为“未完成·模型未收尾”。模型连续两次只返回 needs_author 空问题后，UI 推荐“重新开始新任务（清空旧会话）”，新任务携带作者之前实际回复作为 author_guidance；续接默认提示也带此前回复并要求无问题不得停问。无头 Chrome 验证提示/按钮顺序/默认内容正常，无 JS 错误；writing/server 21 项测试通过。
 - 14:03 目录选择器真正根因：外层 `runExclusive` 先把按钮本身 disabled，`chooseBookParent` 又检查 `button.disabled` 直接 return，导致永不发请求。移除重复检查后，真实浏览器点击出现 Windows 系统目录框“选择书本存放位置（父目录）”，自动关闭后按钮恢复、POST pick-directory 计数 1 错误 0。不是缓存问题。
+- 隔离副本用真实模型重试（不改生产书）：新会话带 `author_guidance` 第一次 blocked，事件显示 WindowsApps `rg.exe` alias 的命名管道被沙箱拒绝。已在 `CodexRuntime.child_environment` 前置 Codex 自带可用 `rg.exe` 目录到 PATH，运行时测试通过。重试跑 70+ 秒并读 22 次约束后仍 checkpoint；事件明确为 `Reconnecting... 1/5 (stream disconnected before completion: stream closed before response.completed)`，网关流中途断开。已修：有顶层传输错误时状态记 interrupted、不进入 Gate、不覆盖错误；新增错误映射与“已中断·模型流断开”标签/默认续接提示。writing/adapter/console 34 项通过。该两次副本调用消耗了真实模型额度，仅副本库与副本书目录。
 - 真实新发布器创建/计划/批次与公网沙箱/认证仍未验证或未实现；首条 Codex 事件/首条 agent_message 耗时已在 schema12 记录（真实两次规划已有 0.235/0.422 秒首事件与 10.563/6.281 秒首 agent_message 数据），面板聚合仍待新运行更新后显示。

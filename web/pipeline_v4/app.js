@@ -721,6 +721,7 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
   function runLabel(run) {
     if (!run) return "";
     if (run.status === "check_failed" && String(run.error || "").includes("结果信封")) return "未完成·模型未收尾";
+    if (run.status === "interrupted" && /stream disconnected|stream closed|Reconnecting/i.test(String(run.error || ""))) return "已中断·模型流断开";
     return runNames[run.status] || run.status;
   }
   function envelopeFailureCount(latest, runs) {
@@ -879,18 +880,24 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
           summary.append(node("p", "notice error", "这份运行依据的开书建议已不是最新确认版本（最新草稿/确认尚未完成）。为避免用旧 Brief 续写，已禁用续接和重启；请先在开书建议回答并确认最新版本。"));
         } else {
         const envelopeFailed = latest.status === "check_failed" && String(latest.error || "").includes("结果信封");
+        const streamInterrupted = latest.status === "interrupted" && /stream disconnected|stream closed|Reconnecting/i.test(String(latest.error || ""));
         const failureCount = envelopeFailureCount(latest, runs);
         const previousReply = priorAuthorReply(latest, runs);
         $("#writing-reply-panel").hidden = false;
         if (envelopeFailed) {
           summary.append(node("p", "gate-help", "这次不是对稿件的 Gate 判定：模型提前收尾并返回了 needs_author，却没有附任何具体问题，所以不满足结果信封约定。模型还没有完成规划，也没有写正文。"));
         }
+        if (streamInterrupted) {
+          summary.append(node("p", "gate-help", "这不是稿件 Gate 未通过：模型网关的流式响应中途断开，Codex 自动重连后只留下不完整进度。此轮不会进入待审；可续接同一会话继续完成，或重新开始新任务。"));
+        }
         if (failureCount >= 2) {
           summary.append(node("p", "notice error", `模型已经连续 ${failureCount} 次只汇报进度或无效收尾，没有落盘。继续在同一会话里反复读取可能浪费 token；建议点击“重新开始新任务（清空旧会话）”。`));
         }
         $("#writing-reply").placeholder = latest.status === "changes_requested" ? "填写具体修改要求；会生成续接任务，修改旧稿不会静默覆盖。" :
           latest.status === "check_failed" ? "可填写续接要求，或直接使用默认提示续接原会话。" : "回答机器的问题，或说明继续修改的要求。";
-        if (latest.status === "check_failed" && !$("#writing-reply").value.trim()) {
+        if (streamInterrupted && !$("#writing-reply").value.trim()) {
+          $("#writing-reply").value = "刚才模型网关的流式响应中途断开，本轮只留下不完整进度。请从中断处继续完成规划，不要停在 checkpoint，不要再重复读取已有资料；请实际落盘设定、大纲和前10章细纲，不写正文。";
+        } else if (latest.status === "check_failed" && !$("#writing-reply").value.trim()) {
           $("#writing-reply").value = `你的上一条结果不符合契约：needs_author 必须附至少一个具体问题；没有问题时不能停问，要直接完成工作。${previousReply ? `作者此前已经明确回复：“${previousReply}”` : "作者已回答此前所有问题。"} 请不要再重复读取相同资料，也不要把进度汇报当作最终结果；现在请按作者要求落盘设定、大纲与前10章细纲，不写正文。若确实缺少无法自行决定的关键选择，必须给出具体问题和选项。`;
         }
         if (latest.session_id) {

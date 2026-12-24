@@ -286,6 +286,10 @@ class WritingRunService:
             status = "cancelled"
         elif outcome.state in {"launch_error", "failed", "timed_out"}:
             status = "interrupted" if outcome.state in {"timed_out"} else "failed"
+        elif outcome.error:
+            # CLI may exit 0 after a failed reconnect and emit a partial checkpoint.
+            # Transport failure is not a manuscript Gate verdict.
+            status = "interrupted"
         elif outcome.state != "succeeded" or envelope is None:
             status = "check_failed"
         elif envelope["outcome"] == "needs_author":

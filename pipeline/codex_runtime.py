@@ -32,6 +32,15 @@ class CodexRuntime:
         env = dict(os.environ if base is None else base)
         for key, value in self.secrets:
             env[key] = value
+        # Windows PowerShell may resolve a WindowsApps rg.exe alias to a denied
+        # named pipe inside the Codex sandbox. Prefer the bundled real ripgrep.
+        current_path = env.get("PATH", "")
+        if not any(Path(part, "rg.exe").is_file() and Path(part, "rg.exe").stat().st_size > 100_000
+                   for part in current_path.split(os.pathsep) if part and part.lower().endswith("codex-path")):
+            candidates = list((Path.home() / ".codex" / "packages").glob("**/codex-path/rg.exe")) if (Path.home() / ".codex" / "packages").is_dir() else []
+            if candidates:
+                rg_dir = str(max(candidates, key=lambda p: p.stat().st_mtime).parent)
+                env["PATH"] = rg_dir + os.pathsep + current_path
         return env
 
     def describe(self) -> dict[str, str | bool | None]:
