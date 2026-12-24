@@ -1,15 +1,55 @@
 (() => {
   "use strict";
-  const state = { health: null, overview: null, capabilities: null, session: "", activeBookId: "", bookDetail: null, publisherInfo: null, setup: null, busy: false, marketInfo: undefined, marketReports: null, marketReportId: "", marketGenerating: false, errorCatalog: [], modelsFetchedOnce: false, reviewRunId: "", reviewBundle: null };
+  const state = { health: null, overview: null, capabilities: null, session: "", activeBookId: "", bookDetail: null, publisherInfo: null, setup: null, busy: false, marketInfo: undefined, marketReports: null, marketReportId: "", marketGenerating: false, errorCatalog: [], modelsFetchedOnce: false, reviewRunId: "", reviewBundle: null, reviewShowAll: false };
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
-const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议", market: "市场风向", writing: "创作", review: "审稿", release: "发布资料", system: "系统诊断" };
+  const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议", market: "市场风向", writing: "创作", review: "审稿", release: "发布资料", system: "系统诊断" };
+  let pendingQuote = null;
 
   function node(tag, className, text) {
     const element = document.createElement(tag);
     if (className) element.className = className;
     if (text !== undefined) element.textContent = text;
     return element;
+  }
+
+  function escapeHtml(text) {
+    return String(text).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
+  }
+  function mdInline(text) {
+    return escapeHtml(text).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  }
+  function markdownToHtml(text) {
+    const lines = String(text || "").replace(/\r\n/g, "\n").split("\n");
+    const out = []; let paragraph = []; let list = null; let inCode = false; let code = [];
+    const inline = () => { if (paragraph.length) { out.push(`<p>${mdInline(paragraph.join("\n")).replace(/\n/g, "<br>")}</p>`); paragraph = []; } };
+    const closeList = () => { if (list) { out.push(`</${list}>`); list = null; } };
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (/^```/.test(line)) { if (inCode) { out.push(`<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`); code = []; inCode = false; } else { inline(); closeList(); inCode = true; } continue; }
+      if (inCode) { code.push(line); continue; }
+      if (!line.trim()) { inline(); closeList(); continue; }
+      if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[i + 1])) {
+        inline(); closeList(); const header = line.split("|").slice(1, -1).map((c) => mdInline(c.trim()));
+        let table = `<table><thead><tr>${header.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>`; i += 2;
+        for (; i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i]); i += 1) table += `<tr>${lines[i].split("|").slice(1, -1).map((c) => `<td>${mdInline(c.trim())}</td>`).join("")}</tr>`;
+        out.push(`${table}</tbody></table>`); i -= 1; continue;
+      }
+      const heading = line.match(/^(#{1,6})\s+(.+)$/);
+      if (heading) { inline(); closeList(); const level = heading[1].length; out.push(`<h${level}>${mdInline(heading[2])}</h${level}>`); continue; }
+      if (/^\s*(?:---+|\*\*\*+)\s*$/.test(line)) { inline(); closeList(); out.push("<hr>"); continue; }
+      const quote = line.match(/^\s*>\s?(.*)$/);
+      if (quote) { inline(); closeList(); out.push(`<blockquote>${mdInline(quote[1])}</blockquote>`); continue; }
+      const ul = line.match(/^\s*[-*]\s+(.+)$/); const ol = line.match(/^\s*\d+\.\s+(.+)$/);
+      if (ul || ol) {
+        inline(); const type = ul ? "ul" : "ol"; if (list !== type) { closeList(); out.push(`<${type}>`); list = type; }
+        out.push(`<li>${mdInline((ul || ol)[1])}</li>`); continue;
+      }
+      closeList(); paragraph.push(line.trim());
+    }
+    if (inCode) out.push(`<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`);
+    inline(); closeList();
+    return out.join("\n");
   }
 
   function requestKey() {
@@ -172,7 +212,24 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
     });
   }
 
-  function showView(name) {
+  const BOOK_VIEWS = ["proposal", "writing", "review", "release"];
+  let applyingRoute = false;
+  function renderBookPicker() {
+    const picker = $("#top-book-picker"), books = state.overview?.books || [];
+    const view = document.querySelector(".view.active")?.dataset.panel;
+    picker.hidden = !BOOK_VIEWS.includes(view);
+    const placeholder = node("option", "", state.activeBookId ? "切换书籍…" : "请选择一本书…"); placeholder.value = "";
+    picker.replaceChildren(placeholder);
+    books.forEach((book) => { const option = node("option", "", `${book.title}${book.status === "directory_missing" ? "（目录缺失）" : ""}`); option.value = book.id; picker.append(option); });
+    picker.value = state.activeBookId || "";
+  }
+
+  function routeForView(name) {
+    if (state.activeBookId && BOOK_VIEWS.includes(name)) return `#/books/${state.activeBookId}/${name}`;
+    return `#/${name}`;
+  }
+
+  function showView(name, { pushHistory = true } = {}) {
     $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === name));
     $$(".view").forEach((panel) => panel.classList.toggle("active", panel.dataset.panel === name));
     $("#page-title").textContent = titles[name] || "笔阵";
@@ -182,6 +239,8 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
     if (name === "system") loadMetrics();
     if (name === "review") renderReview();
     if (name === "market") loadMarketReports();
+    renderBookPicker();
+    if (pushHistory && !applyingRoute && location.hash !== routeForView(name)) history.pushState(null, "", routeForView(name));
   }
 
   function metricTable(headers, rows) {
@@ -293,7 +352,7 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
     renderOverview();
   }
 
-  async function openBook(bookId) {
+  async function openBook(bookId, targetView = "proposal") {
     showProposalError("");
     try {
       const detail = await api(`/books/${bookId}`);
@@ -309,7 +368,7 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
       renderProposal();
       renderWriting();
       renderRelease();
-      showView("proposal");
+      showView(targetView);
       if (detail.integrity?.status === "changed") handleWorkspaceIntegrity(detail);
     } catch (error) {
       showProposalError(error.message);
@@ -585,7 +644,7 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
       else {
         body.append(node("h3", "", report.title));
         body.append(node("p", "muted", `${report.kind} · ${report.period || "报告期未知"} · ${Math.round(report.size / 1024)} KB · SHA-256 ${report.sha256.slice(0, 16)}…`));
-        body.append(node("pre", "pre-wrap market-report-content", report.content));
+        const markdown = node("div", "md-view market-report-content"); markdown.innerHTML = markdownToHtml(report.content); body.append(markdown);
       }
     } catch (error) { list.textContent = `市场报告读取失败：${error.message}`; }
   }
@@ -878,7 +937,7 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
     state.reviewBundle = null;
     showView("review");
     try {
-      state.reviewBundle = await api(`/writing-runs/${runId}/review-bundle`);
+      state.reviewBundle = await api(`/writing-runs/${runId}/review-bundle${state.reviewShowAll ? "?all=1" : ""}`);
       renderReview();
     } catch (error) { showWritingError(error.message); }
   }
@@ -891,8 +950,13 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
     const files = $("#review-artifacts");
     if (!bundle) { $("#review-heading").textContent = "正在读取规划审阅内容…"; files.replaceChildren(); return; }
     const planning = bundle.run.mode === "planning";
+    const readonly = Boolean(bundle.run.readonly);
     $("#review-heading").textContent = `${bundle.book.title} · ${planning ? "开书规划审阅" : `正文第 ${bundle.run.target_chapters.join("、")} 章审阅`}`;
-    $("#review-meta").textContent = `任务 ${bundle.run.id} · 共 ${bundle.files.length} 个${planning ? "设定/大纲" : "正文"}文件。`;
+    $("#review-meta").textContent = `任务 ${bundle.run.id} · ${bundle.files.length} 个${planning ? "设定/大纲" : "正文"}文件 · ${bundle.show_all ? "全部" : planning ? "全部设定/大纲" : `仅第 ${bundle.run.target_chapters.join("、")} 章`}${readonly ? " · 已通过（仅供二次查看；返修功能暂未开放）" : ""}`;
+    $("#review-show-all-wrap").hidden = planning;
+    $("#review-show-all").checked = Boolean(bundle.show_all);
+    $("#review-note").disabled = readonly; $("#review-note").hidden = readonly;
+    $("#review-approve").hidden = readonly; $("#review-revise").hidden = readonly;
     if (!planning) {
       const last = Math.max(...bundle.run.target_chapters);
       const next = []; for (let n = last + 1; n <= Math.min(10, last + 3); n += 1) next.push(n);
@@ -905,7 +969,8 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
     files.replaceChildren();
     bundle.files.forEach((file, index) => {
       const details = node("details", "review-file"); if (index < 2) details.open = true;
-      details.append(node("summary", "", `${file.path} · ${file.content.length} 字`), node("pre", "pre-wrap review-content", file.content));
+      const markdown = node("div", "md-view review-content"); markdown.dataset.path = file.path; markdown.innerHTML = markdownToHtml(file.content);
+      details.append(node("summary", "", `${file.path} · ${file.content.length} 字`), markdown);
       files.append(details);
     });
     if (!bundle.files.length) files.append(node("p", "hint", "书目录里还没有可显示的大纲/设定文件。"));
@@ -1095,6 +1160,12 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
           head.append(statusButton);
         } else {
           head.append(node("span", "", runLabel(run)));
+          if (run.status === "approved" && run.mode === "drafting") {
+            const second = node("button", "ghost-button review-jump", "二次修改");
+            second.type = "button"; second.title = "当前仅开放查看已通过批次；返修功能后置";
+            second.addEventListener("click", () => openReviewRun(run.id));
+            head.append(second);
+          }
         }
         row.append(head);
         const meta = node("div", "meta");
@@ -1805,7 +1876,57 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
       await refreshDetail(); $("#review-note").value = ""; state.reviewRunId = ""; showView("writing"); await executeAndWait(child.id);
     } catch (error) { $("#review-error").textContent = `操作失败：${error.message}`; }
   }));
-  load();
+  $("#review-show-all").addEventListener("change", (event) => {
+    state.reviewShowAll = event.currentTarget.checked;
+    if (state.reviewRunId) openReviewRun(state.reviewRunId);
+  });
+  document.addEventListener("mouseup", (event) => {
+    if (event.target.closest?.("#quote-text-button")) return;
+    if (!event.target.closest("#review-artifacts") || state.reviewBundle?.run.readonly) { $("#quote-text-button").hidden = true; pendingQuote = null; return; }
+    setTimeout(() => {
+      const selection = window.getSelection();
+      if (!selection || !selection.rangeCount || selection.isCollapsed) return;
+      const node = selection.anchorNode; const element = node?.nodeType === 1 ? node : node?.parentElement;
+      const block = element?.closest(".md-view"); const text = selection.toString().trim();
+      if (!block || !text) return;
+      const raw = state.reviewBundle.files.find((file) => file.path === block.dataset.path);
+      const start = raw ? raw.content.indexOf(text) : -1;
+      pendingQuote = { text, path: block.dataset.path || "正文", start };
+      const rect = selection.getRangeAt(0).getBoundingClientRect(); const button = $("#quote-text-button");
+      button.style.left = `${Math.max(8, Math.min(window.innerWidth - 100, rect.left + rect.width / 2 - 40))}px`;
+      button.style.top = `${Math.max(8, rect.top - 38)}px`; button.hidden = false;
+    }, 0);
+  });
+  $("#quote-text-button").addEventListener("mousedown", (event) => event.preventDefault());
+  $("#quote-text-button").addEventListener("click", () => {
+    if (!pendingQuote) return;
+    const note = $("#review-note"); const pos = pendingQuote.start >= 0 ? `（原文第 ${pendingQuote.start + 1}–${pendingQuote.start + pendingQuote.text.length} 字符）` : "";
+    note.value = `${note.value.trimEnd()}${note.value.trim() ? "\n\n" : ""}【引用文本｜${pendingQuote.path}${pos}】\n${pendingQuote.text.split(/\r?\n/).map((line) => `> ${line}`).join("\n")}\n`;
+    note.focus(); note.scrollTop = note.scrollHeight; $("#quote-text-button").hidden = true; window.getSelection()?.removeAllRanges(); pendingQuote = null;
+  });
+  window.addEventListener("scroll", () => { $("#quote-text-button").hidden = true; }, true);
+  $("#top-book-picker").addEventListener("change", (event) => {
+    const id = event.currentTarget.value;
+    const view = document.querySelector(".view.active")?.dataset.panel || "proposal";
+    if (id) openBook(id, BOOK_VIEWS.includes(view) ? view : "proposal");
+  });
+  window.addEventListener("popstate", () => {
+    if (state.health) applyRouteFromHash();
+  });
+  async function applyRouteFromHash() {
+    applyingRoute = true;
+    try {
+      const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+      if (parts[0] === "books" && parts[1] && BOOK_VIEWS.includes(parts[2])) {
+        state.reviewRunId = ""; await openBook(parts[1], parts[2]);
+      } else if (titles[parts[0]]) {
+        showView(parts[0], { pushHistory: false });
+      } else if (!location.hash) {
+        showView("setup", { pushHistory: false });
+      }
+    } finally { applyingRoute = false; }
+  }
+  load().then(() => { if (state.health) applyRouteFromHash(); });
   refreshSetup();
   restoreLastSetupJob();
 })();

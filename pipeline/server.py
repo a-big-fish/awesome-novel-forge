@@ -313,19 +313,26 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                 run = self.server.writing_service.get(match.group(1))
                 proposal = self.server.proposal_service.get(run["proposal_id"])
                 latest = self.server.proposal_service.latest(run["book_id"])
-                if run["status"] != "awaiting_review" or proposal["status"] != "confirmed" or not latest or latest["id"] != proposal["id"]:
+                if run["status"] not in {"awaiting_review", "approved"} or proposal["status"] != "confirmed" or not latest or latest["id"] != proposal["id"]:
                     raise ConflictError("这份规划不是当前最新确认版本下的待审规划，不能审阅")
                 book = self.server.store.get_book(run["book_id"])
                 base = pathlib.Path(book["directory"]).resolve()
                 if self.server.remote_policy: self.server.remote_policy.ensure_existing_book(base)
                 files = []
                 folders = ("设定", "大纲") if run["mode"] == "planning" else ("正文",)
+                show_all = urllib.parse.parse_qs(parsed.query).get("all") == ["1"]
+                target_numbers = set(run["target_chapters"])
                 for folder in folders:
                     for path in sorted((base / folder).rglob("*.md"))[:40]:
+                        if run["mode"] != "planning" and not show_all:
+                            match_number = re.search(r"第\s*(\d+)\s*章", path.name)
+                            if not match_number or int(match_number.group(1)) not in target_numbers:
+                                continue
                         if path.is_file():
                             files.append({"path": path.relative_to(base).as_posix(), "content": path.read_text(encoding="utf-8", errors="replace")[:120000]})
                 return self.send_json({"run": {"id": run["id"], "mode": run["mode"], "status": run["status"], "proposal_id": run["proposal_id"],
-                                               "target_chapters": run["target_chapters"], "authorization_id": run.get("authorization_id")},
+                                               "target_chapters": run["target_chapters"], "authorization_id": run.get("authorization_id"),
+                                               "readonly": run["status"] == "approved"}, "show_all": show_all,
                                        "book": {"id": book["id"], "title": book["title"]}, "files": files})
             except (PipelineError, OSError) as exc:
                 return self._send_error(exc if isinstance(exc, PipelineError) else ConflictError(f"无法读取规划文件：{exc}"))

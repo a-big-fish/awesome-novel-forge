@@ -41,6 +41,7 @@
         </div>
         <div class="topbar-actions">
           <button id="back-to-desk" class="secondary-button" type="button" hidden>← 返回书桌</button>
+          <select id="top-book-picker" aria-label="选择当前书籍" hidden></select>
           <span class="phase-pill" id="phase-pill">连接中</span>
         </div>
       </header>
@@ -191,6 +192,7 @@
             <span id="review-status" class="version-tag">待你审阅</span>
           </div>
           <div id="review-meta" class="notice"></div>
+          <label id="review-show-all-wrap" class="hint" for="review-show-all"><input id="review-show-all" type="checkbox"> 显示全部正文（默认只显示本批目标章节）</label>
           <div id="review-artifacts"></div>
           <div class="panel">
             <label for="review-note">修改意见（填写后才退回修改）</label>
@@ -293,6 +295,7 @@
       <div class="dialog-actions"><button id="app-dialog-secondary" class="secondary-button" type="button" hidden>另一个选择</button><button id="app-dialog-ok" class="primary-button" type="button">我知道了</button></div>
     </div>
   </div>
+  <button id="quote-text-button" class="quote-popover" type="button" hidden>引用文本</button>
   <script src="app.js"></script>
 </body>
 </html>
