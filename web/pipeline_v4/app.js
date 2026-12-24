@@ -1512,7 +1512,6 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
 
   async function chooseBookParent() {
     const button = $("#choose-book-parent");
-    if (button.disabled) return;
     const original = button.textContent;
     button.disabled = true;
     button.textContent = "请在弹出的窗口选择…";
