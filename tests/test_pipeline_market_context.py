@@ -5,7 +5,9 @@ import unittest
 import os
 from pathlib import Path
 
-from pipeline.market_context import ReportMarketContextProvider
+from unittest.mock import patch
+
+from pipeline.market_context import ReportMarketContextProvider, market_report_library
 
 
 class MarketContextProviderTests(unittest.TestCase):
@@ -39,6 +41,22 @@ class MarketContextProviderTests(unittest.TestCase):
             self.assertTrue(ref["excerpt_truncated"])
             self.assertLessEqual(len(ref["excerpt"]), 1100)
             self.assertIsNone(ReportMarketContextProvider(root / "missing").latest())
+
+    def test_report_library_reads_only_matching_markdown_with_provenance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "番茄小说热点风向报告_2026-10.md").write_text("# 市场风向十月\n正文", encoding="utf-8")
+            (root / "番茄长篇市场风向报告_2026-12.md").write_text("# 平台雷达十二月\n正文", encoding="utf-8")
+            (root / "诊断.md").write_text("# 不应展示", encoding="utf-8")
+            with patch.dict(os.environ, {"PLATFORM_REPORT_DIR": str(root)}):
+                reports = market_report_library()
+        self.assertEqual(len(reports), 2)
+        kinds = {item["kind"] for item in reports}
+        self.assertEqual(kinds, {"市场风向", "平台雷达"})
+        for item in reports:
+            self.assertEqual(len(item["sha256"]), 64)
+            self.assertIn("content", item)
+            self.assertNotIn("诊断", item["name"])
 
 
 if __name__ == "__main__":
