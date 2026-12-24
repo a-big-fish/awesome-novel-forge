@@ -519,7 +519,8 @@ const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议"
   function renderConfirmed(proposal) {
     const box = node("div", "confirmed-bana");
     box.append(node("strong", "", "已确认开书简报"));
-    box.append(node("p", "", `版本 v${proposal.version} · 确认时间 ${proposal.confirmed_at} · 市场情报引用：无（MVP 刻意解耦）`));
+    const market = proposal.market_intel_ref;
+    box.append(node("p", "", `版本 v${proposal.version} · 确认时间 ${proposal.confirmed_at} · ${market ? `现状分析参考：${market.title}（${market.report_period || "报告期未知"}，SHA-256 ${String(market.sha256 || "").slice(0, 16)}…）` : "现状分析参考：未使用（纯作者想法路径）"}`));
     const answers = node("ul", "plain-list");
     proposal.payload.answers.forEach((item) => answers.append(node("li", "", `${item.question_id}：${item.answer}`)));
     box.append(answers);
