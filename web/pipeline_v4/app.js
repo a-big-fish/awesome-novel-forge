@@ -962,7 +962,8 @@
     if (!state.reviewRunId) {
       empty.hidden = false; workbench.hidden = true;
       const list = $("#review-list"); list.replaceChildren();
-      const runs = (state.bookDetail?.writing_runs || []).filter((run) => run.status === "awaiting_review" || (run.status === "approved" && run.mode === "drafting"));
+      const runs = (state.bookDetail?.writing_runs || []).filter((run) => run.status === "awaiting_review" ||
+        (run.status === "approved" && ["planning", "drafting"].includes(run.mode)));
       if (!state.bookDetail) list.append(node("p", "hint", "请用右上角书籍下拉选择一本书，再挑选审稿批次。"));
       else if (!runs.length) list.append(node("p", "hint", "当前书还没有待审或已通过的批次。"));
       runs.forEach((run) => {
@@ -1208,14 +1209,14 @@
         $("#writing-reply-panel").hidden = false;
         $("#writing-reply").placeholder = "如果要退回改稿，请写具体修改要求（章节、人物、冲突、文字等）。";
         const last = Math.max(...latest.target_chapters);
-        const remaining = 10 - last;
+        const chapterLimit = detail.book.publish_enabled ? 10 : 1000;
         const next = [];
-        for (let n = last + 1; n <= Math.min(10, last + Math.min(3, remaining)); n += 1) next.push(n);
+        for (let n = last + 1; n <= Math.min(chapterLimit, last + 3); n += 1) next.push(n);
         const text = next.length ? `通过本批并继续第 ${next.join("、")} 章` : "确认十章完成并停止";
         addAction(actions, text, "primary-button", async () => {
           let authorizationId = latest.authorization_id || null;
           if (next.length && !authorizationId) {
-            const auth = await api(`/books/${detail.book.id}/continue-authorizations`, { method: "POST", body: { max_total_chapters: 10, max_batch_chapters: 3 } });
+            const auth = await api(`/books/${detail.book.id}/continue-authorizations`, { method: "POST", body: { max_total_chapters: chapterLimit, max_batch_chapters: 3 } });
             authorizationId = auth.id;
           }
           const reviewed = await api(`/writing-runs/${latest.id}/review`, {
@@ -1269,13 +1270,13 @@
         const row = node("div", "run-history-row");
         const head = node("div", "run-row"); head.style.border = "0"; head.style.padding = "0"; head.style.background = "transparent";
         const titleText = `${run.mode === "planning" ? "开书规划" : `正文第 ${run.target_chapters.join("、")} 章`} · ${runLabel(run)}`;
+        head.append(node("strong", "", titleText));
         if (run.status === "awaiting_review") {
-          const statusButton = node("button", "ghost-button review-jump", titleText);
+          const statusButton = node("button", "ghost-button review-jump", "待审稿");
           statusButton.type = "button";
           statusButton.addEventListener("click", () => openReviewRun(run.id));
           head.append(statusButton);
         } else {
-          head.append(node("strong", "", titleText));
           if (run.status === "approved" && run.mode === "drafting") {
             const second = node("button", "ghost-button review-jump", "二次修改");
             second.type = "button"; second.title = "当前仅开放查看已通过批次；返修功能后置";
@@ -1908,7 +1909,11 @@
     renderPhases();
   }
 
-  $$(".nav-item").forEach((button) => button.addEventListener("click", () => showView(button.dataset.view)));
+  $$(".nav-item").forEach((button) => button.addEventListener("click", () => {
+    const name = button.dataset.view;
+    if (name === "review") { state.reviewRunId = ""; state.reviewBundle = null; state.reviewShowAll = false; }
+    showView(name);
+  }));
   $("#new-book-form").addEventListener("submit", (event) => {
     event.preventDefault();
     runExclusive($("#new-book-form button[type=submit]"), () => createBook(event));
@@ -1977,11 +1982,11 @@
         await refreshDetail(); state.reviewRunId = ""; showView("writing"); await executeAndWait(child.id);
       } else {
         const last = Math.max(...bundle.run.target_chapters);
-        const remaining = 10 - last; const next = [];
-        for (let n = last + 1; n <= Math.min(10, last + Math.min(3, remaining)); n += 1) next.push(n);
+        const limit = bundle.book.publish_enabled ? 10 : 1000;
+        const next = []; for (let n = last + 1; n <= Math.min(limit, last + 3); n += 1) next.push(n);
         let authorizationId = bundle.run.authorization_id || null;
         if (next.length && !authorizationId) {
-          const auth = await api(`/books/${bundle.book.id}/continue-authorizations`, { method: "POST", body: { max_total_chapters: 10, max_batch_chapters: 3 } });
+          const auth = await api(`/books/${bundle.book.id}/continue-authorizations`, { method: "POST", body: { max_total_chapters: limit, max_batch_chapters: 3 } });
           authorizationId = auth.id;
         }
         const reviewed = await api(`/writing-runs/${id}/review`, { method: "POST", body: { decision: "approved", authority: "manual", authorization_id: authorizationId, next_chapters: next, reason: "作者在审稿模块确认本批正文" } });

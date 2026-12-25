@@ -13,6 +13,7 @@
 | 配套资料 | [MVP 分步任务表](WBS_MVP.md)、[调研证据与复用清单](EVIDENCE_AND_REUSE.md)、[固定技能基线记录](SKILL_BASELINE_PERSONAL_DEV.md) |
 | 后置扩展 | [公网共创访问与意图审批 PRD（后置草案）](PRD_REMOTE_ACCESS_APPROVAL.md)：先完善本地 MVP，不启用公网；不是 MVP 验收项 |
 | 后置扩展 | [审阅双轨与旧市场工作台完整融合 PRD（后置草案）](PRD_REVIEW_SCOPES_AND_MARKET_WORKBENCH.md)：局部修改/全局单实例审稿、旧市场工作台完全迁移尚未实现；当前仅有审稿初版与市场报告代理 |
+| 后置扩展 | [发布资料页融合发布工作台 PRD（后置草案）](PRD_PUBLISHER_INTEGRATION.md)：未安装/已安装/拉起、当前书有限共享；旧发布器独立项目继续保留 |
 
 > 本文只定义产品范围、职责边界、状态机和阶段验收，不包含本轮代码改造。文中的模块名、接口名和表名除标明“现状”者外，都是拟新增或拟抽取的边界，不是已有 API 的承诺。
 

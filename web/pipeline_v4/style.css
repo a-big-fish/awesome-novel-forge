@@ -33,7 +33,7 @@ nav { display: grid; gap: 7px; }
 .review-jump { padding: 4px 9px; font-size: 12px; border: 1px solid var(--pine); color: var(--pine); }
 .review-file { margin: 10px 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper-strong); }
 .review-file summary { cursor: pointer; font-weight: 700; color: var(--pine); }
-.run-history-row .run-row { justify-content: flex-start !important; gap: 12px; }
+.run-history-row .run-row { justify-content: space-between !important; align-items: center; gap: 12px; }
 .review-list { display: grid; gap: 8px; margin-top: 16px; }
 .review-list-item { text-align: left; padding: 10px 12px; border: 1px solid var(--line); background: var(--paper-strong); border-radius: 5px; cursor: pointer; color: var(--pine); font-size: 12px; overflow-wrap: anywhere; }
 .review-list-item:hover { border-color: var(--pine); }
