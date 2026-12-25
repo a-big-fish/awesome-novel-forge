@@ -13,6 +13,8 @@ import pathlib
 import re
 import secrets
 import time
+import difflib
+from itertools import zip_longest
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -42,6 +44,22 @@ from .workspace_integrity import WorkspaceIntegrity
 
 DEFAULT_PORT = 8650
 DEFAULT_WEB_DIR = ROOT / "web" / "pipeline_v4"
+
+
+def side_by_side_diff(before: str, after: str) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    old, new = before.splitlines(), after.splitlines()
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new).get_opcodes():
+        if tag == "equal":
+            rows.extend({"left": line, "right": line, "kind": "same"} for line in old[i1:i2])
+        elif tag == "replace":
+            for left, right in zip_longest(old[i1:i2], new[j1:j2]):
+                rows.append({"left": left, "right": right, "kind": "changed" if left is not None and right is not None else ("removed" if right is None else "added")})
+        elif tag == "delete":
+            rows.extend({"left": line, "right": None, "kind": "removed"} for line in old[i1:i2])
+        elif tag == "insert":
+            rows.extend({"left": None, "right": line, "kind": "added"} for line in new[j1:j2])
+    return rows
 
 
 class PipelineHTTPServer(ThreadingHTTPServer):
@@ -330,6 +348,22 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                                 continue
                         if path.is_file():
                             files.append({"path": path.relative_to(base).as_posix(), "content": path.read_text(encoding="utf-8", errors="replace")[:120000]})
+                if run["mode"] == "drafting":
+                    with self.server.store.transaction() as db:
+                        prior = db.execute(
+                            "SELECT snapshot_dir FROM workspace_snapshots WHERE book_id=? AND created_at<=? ORDER BY created_at DESC,rowid DESC LIMIT 1",
+                            (run["book_id"], run["started_at"]),
+                        ).fetchone()
+                    if prior:
+                        old_root = pathlib.Path(prior["snapshot_dir"])
+                        for item in files:
+                            old_path = old_root / item["path"]
+                            if not old_path.is_file():
+                                continue
+                            old_text = old_path.read_text(encoding="utf-8", errors="replace")
+                            if old_text != item["content"]:
+                                item["previous_content"] = old_text
+                                item["diff"] = side_by_side_diff(old_text, item["content"])
                 return self.send_json({"run": {"id": run["id"], "mode": run["mode"], "status": run["status"], "proposal_id": run["proposal_id"],
                                                "target_chapters": run["target_chapters"], "authorization_id": run.get("authorization_id"),
                                                "readonly": run["status"] == "approved"}, "show_all": show_all,

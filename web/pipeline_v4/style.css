@@ -33,6 +33,10 @@ nav { display: grid; gap: 7px; }
 .review-jump { padding: 4px 9px; font-size: 12px; border: 1px solid var(--pine); color: var(--pine); }
 .review-file { margin: 10px 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper-strong); }
 .review-file summary { cursor: pointer; font-weight: 700; color: var(--pine); }
+.run-history-row .run-row { justify-content: flex-start !important; gap: 12px; }
+.review-list { display: grid; gap: 8px; margin-top: 16px; }
+.review-list-item { text-align: left; padding: 10px 12px; border: 1px solid var(--line); background: var(--paper-strong); border-radius: 5px; cursor: pointer; color: var(--pine); font-size: 12px; overflow-wrap: anywhere; }
+.review-list-item:hover { border-color: var(--pine); }
 .review-content { max-height: 360px; overflow: auto; }
 .market-library { display: grid; grid-template-columns: minmax(260px, 34%) minmax(0, 1fr); gap: 16px; margin-top: 18px; align-items: start; }
 .market-report-list { display: flex; flex-direction: column; gap: 6px; max-height: 72vh; overflow: auto; }
@@ -52,6 +56,17 @@ nav { display: grid; gap: 7px; }
 .md-view th, .md-view td { padding: 5px 7px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
 .quote-popover { position: fixed; z-index: 60; border: 1px solid var(--pine); background: var(--pine); color: #fff; padding: 8px 12px; border-radius: 6px; box-shadow: 0 5px 18px rgba(0,0,0,.25); cursor: pointer; font-weight: 700; }
 .quote-popover[hidden] { display: none; }
+.review-quote { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--pine-bright); border-radius: 6px; background: #f6faf4; }
+.review-quote summary { cursor: pointer; color: var(--pine); font-weight: 700; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quote-editor { display: block; width: 100%; margin-top: 7px; padding: 8px; border: 1px solid var(--line); border-radius: 4px; resize: vertical; background: #fffdf7; font: 13px/1.7 Consolas, "Microsoft YaHei UI", monospace; }
+#review-note { resize: vertical; overflow-y: auto; }
+.review-diff { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 10px; font: 12px/1.65 Consolas, "Microsoft YaHei UI", monospace; }
+.review-diff th { text-align: left; padding: 6px 8px; background: #eef2ea; border: 1px solid var(--line); }
+.review-diff th.diff-old { color: #8f3b30; } .review-diff th.diff-new { color: #236043; }
+.review-diff td { width: 50%; vertical-align: top; padding: 2px 8px; border: 1px solid #e4dfd0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-diff tr.removed td:first-child, .review-diff tr.changed td:first-child { background: #fff0ed; color: #873c32; }
+.review-diff tr.added td:last-child, .review-diff tr.changed td:last-child { background: #edf8f0; color: #235d42; }
+.review-diff td.empty { color: #aaa; font-style: italic; }
 .repo-link:hover { border-color: #d0b476; background: rgba(255,255,255,.06); }
 .side-note strong, .side-note small { display: block; }
 .side-note strong { font-size: 13px; }

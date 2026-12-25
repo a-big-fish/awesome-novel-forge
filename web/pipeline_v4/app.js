@@ -5,6 +5,9 @@
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
   const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议", market: "市场风向", writing: "创作", review: "审稿", release: "发布资料", system: "系统诊断" };
   let pendingQuote = null;
+  let reviewQuotes = [];
+  let reviewUndoStack = [];
+  let reviewRedoStack = [];
 
   function node(tag, className, text) {
     const element = document.createElement(tag);
@@ -240,6 +243,7 @@
     if (name === "review") renderReview();
     if (name === "market") loadMarketReports();
     renderBookPicker();
+    if (state.activeBookId) $("#back-to-desk").textContent = name === "review" ? "← 返回审稿列表" : "← 返回书桌";
     if (pushHistory && !applyingRoute && location.hash !== routeForView(name)) history.pushState(null, "", routeForView(name));
   }
 
@@ -933,6 +937,10 @@
   }
 
   async function openReviewRun(runId) {
+    if (state.reviewRunId !== runId) {
+      reviewQuotes = []; reviewUndoStack = []; reviewRedoStack = [];
+      $("#review-note").value = "";
+    }
     state.reviewRunId = runId;
     state.reviewBundle = null;
     showView("review");
@@ -944,7 +952,19 @@
 
   function renderReview() {
     const empty = $("#review-empty"), workbench = $("#review-workbench");
-    if (!state.reviewRunId) { empty.hidden = false; workbench.hidden = true; return; }
+    if (!state.reviewRunId) {
+      empty.hidden = false; workbench.hidden = true;
+      const list = $("#review-list"); list.replaceChildren();
+      const runs = (state.bookDetail?.writing_runs || []).filter((run) => run.status === "awaiting_review" || (run.status === "approved" && run.mode === "drafting"));
+      if (!state.bookDetail) list.append(node("p", "hint", "请用右上角书籍下拉选择一本书，再挑选审稿批次。"));
+      else if (!runs.length) list.append(node("p", "hint", "当前书还没有待审或已通过的批次。"));
+      runs.forEach((run) => {
+        const label = run.mode === "planning" ? "开书规划" : `正文第 ${run.target_chapters.join("、")} 章`;
+        const button = node("button", "review-list-item", `${label} · ${runLabel(run)} · ${run.id}`); button.type = "button";
+        button.addEventListener("click", () => openReviewRun(run.id)); list.append(button);
+      });
+      return;
+    }
     empty.hidden = true; workbench.hidden = false;
     const bundle = state.reviewBundle;
     const files = $("#review-artifacts");
@@ -969,11 +989,83 @@
     files.replaceChildren();
     bundle.files.forEach((file, index) => {
       const details = node("details", "review-file"); if (index < 2) details.open = true;
-      const markdown = node("div", "md-view review-content"); markdown.dataset.path = file.path; markdown.innerHTML = markdownToHtml(file.content);
-      details.append(node("summary", "", `${file.path} · ${file.content.length} 字`), markdown);
+      details.append(node("summary", "", `${file.path} · ${file.content.length} 字${file.diff ? " · 修改前/后对比" : ""}`));
+      if (file.diff) {
+        const table = node("table", "review-diff review-content"); table.dataset.reviewPath = file.path;
+        const head = node("thead"); const hr = node("tr"); hr.append(node("th", "diff-old", "修改前"), node("th", "diff-new", "修改后")); head.append(hr); table.append(head);
+        const body = node("tbody");
+        file.diff.forEach((row) => {
+          const tr = node("tr", row.kind); const left = node("td", row.left === null ? "empty" : ""); const right = node("td", row.right === null ? "empty" : "");
+          left.textContent = row.left === null ? "（此行新增）" : row.left; right.textContent = row.right === null ? "（此行删除）" : row.right;
+          tr.append(left, right); body.append(tr);
+        });
+        table.append(body); details.append(table);
+      } else {
+        const markdown = node("div", "md-view review-content"); markdown.dataset.reviewPath = file.path; markdown.innerHTML = markdownToHtml(file.content);
+        details.append(markdown);
+      }
       files.append(details);
     });
     if (!bundle.files.length) files.append(node("p", "hint", "书目录里还没有可显示的大纲/设定文件。"));
+    renderReviewQuotes(); autoGrowReviewNote();
+  }
+
+  function reviewDraftSnapshot() {
+    return { note: $("#review-note").value, quotes: reviewQuotes.map((item) => ({ ...item })) };
+  }
+  function pushReviewUndo() {
+    reviewUndoStack.push(reviewDraftSnapshot());
+    if (reviewUndoStack.length > 100) reviewUndoStack.shift();
+    reviewRedoStack = [];
+  }
+  function restoreReviewDraft(snapshot) {
+    $("#review-note").value = snapshot.note; reviewQuotes = snapshot.quotes.map((item) => ({ ...item }));
+    renderReviewQuotes(); autoGrowReviewNote();
+  }
+  function undoReviewDraft() {
+    if (!reviewUndoStack.length) return;
+    reviewRedoStack.push(reviewDraftSnapshot()); restoreReviewDraft(reviewUndoStack.pop());
+  }
+  function redoReviewDraft() {
+    if (!reviewRedoStack.length) return;
+    reviewUndoStack.push(reviewDraftSnapshot()); restoreReviewDraft(reviewRedoStack.pop());
+  }
+  function autoGrowReviewNote() {
+    const note = $("#review-note"); if (!note) return;
+    const withQuotes = 120 + Math.min(330, reviewQuotes.reduce((sum, item) => sum + 46 + Math.min(72, item.text.split(/\r?\n/).length * 16), 0));
+    note.style.height = "auto"; note.style.height = `${Math.max(withQuotes, Math.min(900, note.scrollHeight))}px`;
+  }
+  function reviewQuoteLabel(item) {
+    const pos = item.start >= 0 ? `（原文第 ${item.start + 1}–${item.start + item.text.length} 字符）` : "";
+    return `引用 · ${item.path}${pos} · ${item.text.replace(/\s+/g, " ").slice(0, 64)}${item.text.length > 64 ? "…" : ""}`;
+  }
+  function renderReviewQuotes() {
+    const box = $("#review-quotes"); if (!box) return;
+    box.replaceChildren();
+    if (!reviewQuotes.length) return;
+    box.append(node("p", "hint", `已引用 ${reviewQuotes.length} 段文本；每段是一个整体块，可展开整段编辑或移除。`));
+    reviewQuotes.forEach((item, index) => {
+      const details = node("details", "review-quote");
+      const summary = node("summary", "", reviewQuoteLabel(item)); details.append(summary);
+      const editor = node("textarea", "quote-editor"); editor.value = item.text; editor.rows = Math.min(12, Math.max(2, item.text.split(/\r?\n/).length));
+      editor.addEventListener("beforeinput", pushReviewUndo);
+      editor.addEventListener("input", () => {
+        reviewQuotes[index].text = editor.value;
+        summary.textContent = reviewQuoteLabel(reviewQuotes[index]);
+      });
+      const remove = node("button", "ghost-button", "移除这段引用"); remove.type = "button";
+      remove.addEventListener("click", () => { pushReviewUndo(); reviewQuotes.splice(index, 1); renderReviewQuotes(); autoGrowReviewNote(); });
+      details.append(editor, remove); box.append(details);
+    });
+  }
+  function composeReviewReason() {
+    const parts = [];
+    const note = $("#review-note").value.trim(); if (note) parts.push(note);
+    reviewQuotes.forEach((item) => {
+      const pos = item.start >= 0 ? `（原文第 ${item.start + 1}–${item.start + item.text.length} 字符）` : "";
+      parts.push(`【引用文本｜${item.path}${pos}】\n${item.text.split(/\r?\n/).map((line) => `> ${line}`).join("\n")}`);
+    });
+    return parts.join("\n\n");
   }
 
   function renderWriting() {
@@ -1812,7 +1904,12 @@
   $("#fetch-model-list").addEventListener("click", (event) => runExclusive(event.currentTarget, fetchModelList));
   $("#refresh-metrics").addEventListener("click", loadMetrics);
   $("#market-generate").addEventListener("click", generateMarketReport);
-  $("#back-to-desk").addEventListener("click", () => runExclusive($("#back-to-desk"), backToDesk));
+  $("#back-to-desk").addEventListener("click", () => runExclusive($("#back-to-desk"), async () => {
+    if (document.querySelector(".view.active")?.dataset.panel === "review" && state.reviewRunId) {
+      state.reviewRunId = ""; state.reviewBundle = null; state.reviewShowAll = false; renderReview(); return;
+    }
+    await backToDesk();
+  }));
   $("#task-console-toggle").addEventListener("click", () => {
     const panel = $("#task-console");
     panel.classList.toggle("collapsed");
@@ -1870,15 +1967,24 @@
   $("#review-revise").addEventListener("click", (event) => runExclusive(event.currentTarget, async () => {
     try {
       const id = state.reviewRunId; if (!id) throw new Error("请先从运行历史打开一份待审规划");
-      const reason = $("#review-note").value.trim(); if (!reason) throw new Error("请先填写具体修改意见");
+      const reason = composeReviewReason(); if (!reason.trim()) throw new Error("请先填写具体修改意见，或选中正文加入引用");
       await api(`/writing-runs/${id}/review`, { method: "POST", body: { decision: "changes_requested", authority: "manual", reason } });
       const child = await api(`/writing-runs/${id}/followup`, { method: "POST", body: { reply: `按作者审阅意见修改：${reason}` } });
-      await refreshDetail(); $("#review-note").value = ""; state.reviewRunId = ""; showView("writing"); await executeAndWait(child.id);
+      await refreshDetail(); $("#review-note").value = ""; reviewQuotes = []; state.reviewRunId = ""; showView("writing"); await executeAndWait(child.id);
     } catch (error) { $("#review-error").textContent = `操作失败：${error.message}`; }
   }));
   $("#review-show-all").addEventListener("change", (event) => {
     state.reviewShowAll = event.currentTarget.checked;
     if (state.reviewRunId) openReviewRun(state.reviewRunId);
+  });
+  $("#review-note").addEventListener("beforeinput", pushReviewUndo);
+  $("#review-note").addEventListener("input", autoGrowReviewNote);
+  document.addEventListener("keydown", (event) => {
+    if (!document.querySelector('[data-panel="review"].active')) return;
+    if (!event.ctrlKey || event.altKey) return;
+    const key = event.key.toLowerCase();
+    if (key === "z") { event.preventDefault(); if (event.shiftKey) redoReviewDraft(); else undoReviewDraft(); }
+    else if (key === "y") { event.preventDefault(); redoReviewDraft(); }
   });
   document.addEventListener("mouseup", (event) => {
     if (event.target.closest?.("#quote-text-button")) return;
@@ -1887,22 +1993,27 @@
       const selection = window.getSelection();
       if (!selection || !selection.rangeCount || selection.isCollapsed) return;
       const node = selection.anchorNode; const element = node?.nodeType === 1 ? node : node?.parentElement;
-      const block = element?.closest(".md-view"); const text = selection.toString().trim();
+      const block = element?.closest("[data-review-path]"); const text = selection.toString().trim();
       if (!block || !text) return;
-      const raw = state.reviewBundle.files.find((file) => file.path === block.dataset.path);
+      const raw = state.reviewBundle.files.find((file) => file.path === block.dataset.reviewPath);
       const start = raw ? raw.content.indexOf(text) : -1;
-      pendingQuote = { text, path: block.dataset.path || "正文", start };
-      const rect = selection.getRangeAt(0).getBoundingClientRect(); const button = $("#quote-text-button");
-      button.style.left = `${Math.max(8, Math.min(window.innerWidth - 100, rect.left + rect.width / 2 - 40))}px`;
-      button.style.top = `${Math.max(8, rect.top - 38)}px`; button.hidden = false;
+      pendingQuote = { text, path: block.dataset.reviewPath || "正文", start };
+      const rects = selection.getRangeAt(0).getClientRects(); const rect = rects.length ? rects[rects.length - 1] : selection.getRangeAt(0).getBoundingClientRect();
+      const button = $("#quote-text-button");
+      button.style.left = `${Math.max(8, Math.min(window.innerWidth - 100, rect.right + 8))}px`;
+      button.style.top = `${Math.max(8, Math.min(window.innerHeight - 46, rect.top - 4))}px`; button.hidden = false;
     }, 0);
   });
   $("#quote-text-button").addEventListener("mousedown", (event) => event.preventDefault());
   $("#quote-text-button").addEventListener("click", () => {
     if (!pendingQuote) return;
-    const note = $("#review-note"); const pos = pendingQuote.start >= 0 ? `（原文第 ${pendingQuote.start + 1}–${pendingQuote.start + pendingQuote.text.length} 字符）` : "";
-    note.value = `${note.value.trimEnd()}${note.value.trim() ? "\n\n" : ""}【引用文本｜${pendingQuote.path}${pos}】\n${pendingQuote.text.split(/\r?\n/).map((line) => `> ${line}`).join("\n")}\n`;
-    note.focus(); note.scrollTop = note.scrollHeight; $("#quote-text-button").hidden = true; window.getSelection()?.removeAllRanges(); pendingQuote = null;
+    pushReviewUndo();
+    const clean = pendingQuote.text.split(/\r?\n/).map((line) => line.trimEnd()).filter((line) => line.trim()).join("\n");
+    reviewQuotes.push({ ...pendingQuote, text: clean });
+    renderReviewQuotes();
+    const note = $("#review-note"); autoGrowReviewNote(); note.focus(); note.scrollTop = note.scrollHeight;
+    note.closest(".panel")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    $("#quote-text-button").hidden = true; window.getSelection()?.removeAllRanges(); pendingQuote = null;
   });
   window.addEventListener("scroll", () => { $("#quote-text-button").hidden = true; }, true);
   $("#top-book-picker").addEventListener("change", (event) => {
