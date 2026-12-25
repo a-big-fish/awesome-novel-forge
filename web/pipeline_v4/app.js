@@ -304,17 +304,19 @@
   function renderOverview() {
     const overview = state.overview;
     if (!overview) return;
-    $("#book-count").textContent = `${overview.counts.books} 本 · 开书建议 ${overview.counts.proposals} 条`;
+    const production = overview.books.filter((book) => book.status !== "directory_missing");
+    const discarded = overview.books.filter((book) => book.status === "directory_missing");
+    $("#book-count").textContent = `生产 ${production.length} 本 · 废弃 ${discarded.length} 本 · 开书建议 ${overview.counts.proposals} 条`;
     const empty = $("#books-empty");
     const grid = $("#books-grid");
     grid.replaceChildren();
-    if (!overview.books.length) {
+    if (!production.length) {
       empty.hidden = false;
-      empty.textContent = overview.empty_message;
-      return;
+      empty.textContent = "暂无生产书籍。";
+    } else {
+      empty.hidden = true;
     }
-    empty.hidden = true;
-    overview.books.forEach((book) => {
+    const makeCard = (book) => {
       const card = node("button", `book-card${book.id === state.activeBookId ? " selected" : ""}`);
       card.type = "button";
       card.append(node("p", "eyebrow", book.platform_target === "fanqie-long" ? "番茄长篇 · 完本模式" : book.platform_target));
@@ -325,8 +327,13 @@
       footer.append(node("span", "", `${delivery} · ${book.status}`), node("span", "", "打开开书建议 →"));
       card.append(footer);
       card.addEventListener("click", () => openBook(book.id));
-      grid.append(card);
-    });
+      return card;
+    };
+    production.forEach((book) => grid.append(makeCard(book)));
+    const discardedSection = $("#discarded-section"), discardedGrid = $("#discarded-grid");
+    discardedSection.hidden = !discarded.length;
+    discardedGrid.replaceChildren();
+    discarded.forEach((book) => discardedGrid.append(makeCard(book)));
   }
 
   function renderPhases() {
@@ -1922,8 +1929,10 @@
   $("#refresh-metrics").addEventListener("click", loadMetrics);
   $("#market-generate").addEventListener("click", generateMarketReport);
   $("#back-to-desk").addEventListener("click", () => runExclusive($("#back-to-desk"), async () => {
-    if (document.querySelector(".view.active")?.dataset.panel === "review" && state.reviewRunId) {
-      state.reviewRunId = ""; state.reviewBundle = null; state.reviewShowAll = false; renderReview(); return;
+    if (document.querySelector(".view.active")?.dataset.panel === "review") {
+      state.reviewRunId = ""; state.reviewBundle = null; state.reviewShowAll = false; renderReview();
+      if (!$("#back-to-desk").hidden) { history.pushState(null, "", routeForView("review")); }
+      return;
     }
     await backToDesk();
   }));
