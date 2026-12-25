@@ -367,7 +367,7 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                 return self.send_json({"run": {"id": run["id"], "mode": run["mode"], "status": run["status"], "proposal_id": run["proposal_id"],
                                                "target_chapters": run["target_chapters"], "authorization_id": run.get("authorization_id"),
                                                "readonly": run["status"] == "approved"}, "show_all": show_all,
-                                       "book": {"id": book["id"], "title": book["title"]}, "files": files})
+                                       "book": {"id": book["id"], "title": book["title"], "publish_enabled": bool(book.get("publish_enabled"))}, "files": files})
             except (PipelineError, OSError) as exc:
                 return self._send_error(exc if isinstance(exc, PipelineError) else ConflictError(f"无法读取规划文件：{exc}"))
         match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/publisher", parsed.path)
@@ -614,6 +614,10 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                 run = self.server.writing_service.start_drafting(
                     match.group(1), target_chapters=body.get("target_chapters") or [], request_id=key
                 )
+                return self.send_json(run, 201)
+            match = re.fullmatch(r"/api/pipeline/writing-runs/([A-Za-z0-9-]+)/continue-next", parsed.path)
+            if match:
+                run = self.server.writing_service.continue_next(match.group(1), request_id=key)
                 return self.send_json(run, 201)
             match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/continue-authorizations", parsed.path)
             if match:

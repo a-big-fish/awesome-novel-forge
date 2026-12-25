@@ -1237,7 +1237,16 @@
           await executeAndWait(child.id);
         });
       } else if (latest.status === "approved") {
-        actions.append(node("span", "hint", "本批已通过。继续下一批由受控授权创建后继运行；本页不会自动扩章。"));
+        if (!detail.book.publish_enabled) {
+          const last = Math.max(...latest.target_chapters);
+          const next = [last + 1, last + 2, last + 3];
+          addAction(actions, `继续生成第 ${next.join("、")} 章（仅写作书，不设十章上限）`, "primary-button", async () => {
+            const child = await api(`/writing-runs/${latest.id}/continue-next`, { method: "POST", body: {} });
+            await executeAndWait(child.id);
+          });
+        } else {
+          actions.append(node("span", "hint", "本批已通过。启用发布的书请在前10章完成发布资料；继续下一批由受控授权创建后继运行。"));
+        }
       } else if (latest.status === "changes_requested") {
         actions.append(node("span", "hint", "已退回修改；可在上方填写修改要求后显式续接，不会自动重跑。"));
       } else if (["cancelled", "failed"].includes(latest.status) && runMatchesProposal) {

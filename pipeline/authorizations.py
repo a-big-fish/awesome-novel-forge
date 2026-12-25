@@ -30,15 +30,15 @@ class ContinueAuthorizationService:
         conditions: dict[str, Any] | None = None,
         request_id: str,
     ) -> dict[str, Any]:
-        self.store.get_book(book_id)
+        book = self.store.get_book(book_id)
         if not granted_by.strip() or not delegate.strip() or granted_by.strip() == delegate.strip():
             raise ValidationError("授权人与代理必须是不同的明确主体")
         if not (1 <= max_batch_chapters <= 3):
             raise ValidationError("每批上限只允许 1–3 章")
         if start_chapter < 1 or max_total_chapters < max_batch_chapters:
             raise ValidationError("授权范围无效")
-        if max_total_chapters > 10:
-            raise ValidationError("MVP 继续授权累计上限不能超过 10 章")
+        if max_total_chapters > 10 and int(book.get("publish_enabled", 0)):
+            raise ValidationError("启用发布的书仍需在前 10 章完成发布资料；仅写作的书可以继续超过十章")
         default_conditions = {
             "gate_passed": True,
             "unresolved_hard_issues": False,

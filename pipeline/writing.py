@@ -510,6 +510,39 @@ class WritingRunService:
         self.store.save_command_result(request_id, "writing.start_drafting", payload, result)
         return result
 
+    def continue_next(self, run_id: str, *, request_id: str) -> dict[str, Any]:
+        """仅写作书在已批准批次后显式继续下一批；不自动循环，不用于启用发布的十章验收。"""
+        payload = {"run_id": run_id}
+        cached = self.store.run_command(request_id, "writing.run.continue_next", payload)
+        if cached is not None: return cached
+        parent = self.get(run_id); book = self.store.get_book(parent["book_id"])
+        if parent["mode"] != "drafting" or parent["status"] != "approved":
+            raise ConflictError("只有已批准的正文批次可以继续下一批")
+        if int(book.get("publish_enabled", 0)):
+            raise ConflictError("启用发布的书请在前10章完成发布资料；超十章仅对仅写作书开放")
+        last = max(parent.get("target_chapters") or [0]); next_batch = [last + 1, last + 2, last + 3]
+        with self.store.transaction() as db:
+            active = db.execute("SELECT id FROM writing_runs WHERE book_id=? AND status IN ('queued','running') LIMIT 1", (parent["book_id"],)).fetchone()
+        if active is not None: raise ConflictError("本书已有写作任务在进行或排队；请先等待完成或手动终止")
+        auth = ContinueAuthorizationService(self.store).grant(
+            book_id=parent["book_id"], granted_by="author", delegate="dev-agent", start_chapter=last + 1,
+            max_total_chapters=1000, max_batch_chapters=3, request_id="continue-next:" + request_id,
+        )
+        identifier = new_id("run"); timestamp = now()
+        with self.store.transaction(immediate=True) as db:
+            db.execute(
+                "INSERT INTO writing_runs(id,book_id,proposal_id,mode,target_chapters_json,status,parent_run_id,authorization_id,created_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?)",
+                (identifier, parent["book_id"], parent["proposal_id"], "drafting", canonical_json(next_batch), "queued",
+                 run_id, auth["id"], timestamp),
+            )
+            db.execute("INSERT INTO events(book_id,kind,aggregate_type,aggregate_id,actor,payload_json,created_at) VALUES(?,?,?,?,?,?,?)",
+                       (parent["book_id"], "writing.run.continued", "writing_run", identifier, "author",
+                        canonical_json({"parent_run_id": run_id, "next_chapters": next_batch, "authorization_id": auth["id"]}), timestamp))
+        result = self.get(identifier)
+        self.store.save_command_result(request_id, "writing.run.continue_next", payload, result)
+        return result
+
 
 class _UnusedGenerator:
     def generate(self, **_kwargs):
