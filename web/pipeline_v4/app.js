@@ -939,7 +939,7 @@
   async function openReviewRun(runId) {
     if (state.reviewRunId !== runId) {
       reviewQuotes = []; reviewUndoStack = []; reviewRedoStack = [];
-      $("#review-note").value = "";
+      $("#review-note").innerHTML = ""; reviewCaretRange = null;
     }
     state.reviewRunId = runId;
     state.reviewBundle = null;
@@ -975,7 +975,8 @@
     $("#review-meta").textContent = `任务 ${bundle.run.id} · ${bundle.files.length} 个${planning ? "设定/大纲" : "正文"}文件 · ${bundle.show_all ? "全部" : planning ? "全部设定/大纲" : `仅第 ${bundle.run.target_chapters.join("、")} 章`}${readonly ? " · 已通过（仅供二次查看；返修功能暂未开放）" : ""}`;
     $("#review-show-all-wrap").hidden = planning;
     $("#review-show-all").checked = Boolean(bundle.show_all);
-    $("#review-note").disabled = readonly; $("#review-note").hidden = readonly;
+    $("#review-note").contentEditable = readonly ? "false" : "true";
+    $("#review-note").hidden = readonly;
     $("#review-approve").hidden = readonly; $("#review-revise").hidden = readonly;
     if (!planning) {
       const last = Math.max(...bundle.run.target_chapters);
@@ -995,7 +996,7 @@
         const head = node("thead"); const hr = node("tr"); hr.append(node("th", "diff-old", "修改前"), node("th", "diff-new", "修改后")); head.append(hr); table.append(head);
         const body = node("tbody");
         file.diff.forEach((row) => {
-          const tr = node("tr", row.kind); const left = node("td", row.left === null ? "empty" : ""); const right = node("td", row.right === null ? "empty" : "");
+          const tr = node("tr", row.kind); const left = node("td", `diff-side-old ${row.left === null ? "empty" : ""}`); const right = node("td", `diff-side-new ${row.right === null ? "empty" : ""}`);
           left.textContent = row.left === null ? "（此行新增）" : row.left; right.textContent = row.right === null ? "（此行删除）" : row.right;
           tr.append(left, right); body.append(tr);
         });
@@ -1007,20 +1008,21 @@
       files.append(details);
     });
     if (!bundle.files.length) files.append(node("p", "hint", "书目录里还没有可显示的大纲/设定文件。"));
-    renderReviewQuotes(); autoGrowReviewNote();
+    autoGrowReviewNote();
   }
 
-  function reviewDraftSnapshot() {
-    return { note: $("#review-note").value, quotes: reviewQuotes.map((item) => ({ ...item })) };
-  }
+  let reviewCaretRange = null;
+  let editingQuoteToken = null;
+
+  function reviewDraftSnapshot() { return { html: $("#review-note").innerHTML }; }
   function pushReviewUndo() {
     reviewUndoStack.push(reviewDraftSnapshot());
     if (reviewUndoStack.length > 100) reviewUndoStack.shift();
     reviewRedoStack = [];
   }
   function restoreReviewDraft(snapshot) {
-    $("#review-note").value = snapshot.note; reviewQuotes = snapshot.quotes.map((item) => ({ ...item }));
-    renderReviewQuotes(); autoGrowReviewNote();
+    $("#review-note").innerHTML = snapshot.html;
+    autoGrowReviewNote();
   }
   function undoReviewDraft() {
     if (!reviewUndoStack.length) return;
@@ -1032,40 +1034,56 @@
   }
   function autoGrowReviewNote() {
     const note = $("#review-note"); if (!note) return;
-    const withQuotes = 120 + Math.min(330, reviewQuotes.reduce((sum, item) => sum + 46 + Math.min(72, item.text.split(/\r?\n/).length * 16), 0));
-    note.style.height = "auto"; note.style.height = `${Math.max(withQuotes, Math.min(900, note.scrollHeight))}px`;
+    const quoteCount = note.querySelectorAll(".inline-quote").length;
+    note.style.minHeight = `${140 + Math.min(360, quoteCount * 24)}px`;
+    note.style.height = "auto"; note.style.height = `${Math.max(140, Math.min(900, note.scrollHeight))}px`;
   }
-  function reviewQuoteLabel(item) {
-    const pos = item.start >= 0 ? `（原文第 ${item.start + 1}–${item.start + item.text.length} 字符）` : "";
-    return `引用 · ${item.path}${pos} · ${item.text.replace(/\s+/g, " ").slice(0, 64)}${item.text.length > 64 ? "…" : ""}`;
+  function inlineQuotePreview(text) {
+    const clean = text.replace(/\s+/g, " ").trim();
+    return `❝ ${clean.slice(0, 48)}${clean.length > 48 ? "…" : ""} ❞`;
   }
-  function renderReviewQuotes() {
-    const box = $("#review-quotes"); if (!box) return;
-    box.replaceChildren();
-    if (!reviewQuotes.length) return;
-    box.append(node("p", "hint", `已引用 ${reviewQuotes.length} 段文本；每段是一个整体块，可展开整段编辑或移除。`));
-    reviewQuotes.forEach((item, index) => {
-      const details = node("details", "review-quote");
-      const summary = node("summary", "", reviewQuoteLabel(item)); details.append(summary);
-      const editor = node("textarea", "quote-editor"); editor.value = item.text; editor.rows = Math.min(12, Math.max(2, item.text.split(/\r?\n/).length));
-      editor.addEventListener("beforeinput", pushReviewUndo);
-      editor.addEventListener("input", () => {
-        reviewQuotes[index].text = editor.value;
-        summary.textContent = reviewQuoteLabel(reviewQuotes[index]);
-      });
-      const remove = node("button", "ghost-button", "移除这段引用"); remove.type = "button";
-      remove.addEventListener("click", () => { pushReviewUndo(); reviewQuotes.splice(index, 1); renderReviewQuotes(); autoGrowReviewNote(); });
-      details.append(editor, remove); box.append(details);
-    });
+  function inlineQuoteToken(quote) {
+    const token = node("span", "inline-quote", inlineQuotePreview(quote.text));
+    token.contentEditable = "false"; token.dataset.path = quote.path; token.dataset.start = String(quote.start);
+    token.dataset.text = quote.text; token.title = "双击编辑整段引用；可整块选中删除";
+    return token;
   }
-  function composeReviewReason() {
-    const parts = [];
-    const note = $("#review-note").value.trim(); if (note) parts.push(note);
-    reviewQuotes.forEach((item) => {
-      const pos = item.start >= 0 ? `（原文第 ${item.start + 1}–${item.start + item.text.length} 字符）` : "";
-      parts.push(`【引用文本｜${item.path}${pos}】\n${item.text.split(/\r?\n/).map((line) => `> ${line}`).join("\n")}`);
-    });
-    return parts.join("\n\n");
+  function insertInlineQuote(quote) {
+    const note = $("#review-note"); pushReviewUndo();
+    let range = reviewCaretRange && note.contains(reviewCaretRange.commonAncestorContainer) ? reviewCaretRange : null;
+    if (!range) { range = document.createRange(); range.selectNodeContents(note); range.collapse(false); }
+    range.deleteContents(); const token = inlineQuoteToken(quote); range.insertNode(token);
+    const space = document.createTextNode(" "); token.after(space);
+    const after = document.createRange(); after.setStartAfter(space); after.collapse(true);
+    note.focus(); const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(after); reviewCaretRange = after.cloneRange();
+    autoGrowReviewNote();
+  }
+  function inlineQuoteReason(token) {
+    const start = Number(token.dataset.start); const text = token.dataset.text || "";
+    const pos = Number.isFinite(start) && start >= 0 ? `（原文第 ${start + 1}–${start + text.length} 字符）` : "（已整段编辑）";
+    return `\n【引用文本｜${token.dataset.path || "正文"}${pos}】\n${text.split(/\r?\n/).map((line) => `> ${line}`).join("\n")}\n`;
+  }
+  function serializeReviewEditor(rootNode) {
+    let out = "";
+    const visit = (parent) => {
+      for (const child of parent.childNodes) {
+        if (child.nodeType === Node.TEXT_NODE) out += child.textContent.replace(/\u00a0/g, " ");
+        else if (child.nodeType === Node.ELEMENT_NODE) {
+          if (child.classList?.contains("inline-quote")) out += inlineQuoteReason(child);
+          else if (child.tagName === "BR") out += "\n";
+          else if (["DIV", "P"].includes(child.tagName)) { if (out && !out.endsWith("\n")) out += "\n"; visit(child); if (!out.endsWith("\n")) out += "\n"; }
+          else visit(child);
+        }
+      }
+    };
+    visit(rootNode); return out.replace(/\n{3,}/g, "\n\n").trim();
+  }
+  function composeReviewReason() { return serializeReviewEditor($("#review-note")); }
+  function closeQuoteEditor() { editingQuoteToken = null; $("#quote-edit-dialog").hidden = true; }
+  function openQuoteEditor(token) {
+    if (!token || !$("#review-note").isContentEditable) return;
+    editingQuoteToken = token; $("#quote-edit-meta").textContent = `来源：${token.dataset.path || "正文"}。将整段保存，不做逐字分散编辑。`;
+    $("#quote-edit-text").value = token.dataset.text || ""; $("#quote-edit-dialog").hidden = false; $("#quote-edit-text").focus();
   }
 
   function renderWriting() {
@@ -1969,7 +1987,8 @@
       const reason = composeReviewReason(); if (!reason.trim()) throw new Error("请先填写具体修改意见，或选中正文加入引用");
       await api(`/writing-runs/${id}/review`, { method: "POST", body: { decision: "changes_requested", authority: "manual", reason } });
       const child = await api(`/writing-runs/${id}/followup`, { method: "POST", body: { reply: `按作者审阅意见修改：${reason}` } });
-      await refreshDetail(); $("#review-note").value = ""; reviewQuotes = []; state.reviewRunId = ""; showView("writing"); await executeAndWait(child.id);
+      await refreshDetail(); $("#review-note").innerHTML = ""; reviewUndoStack = []; reviewRedoStack = [];
+      state.reviewRunId = ""; showView("writing"); await executeAndWait(child.id);
     } catch (error) { $("#review-error").textContent = `操作失败：${error.message}`; }
   }));
   $("#review-show-all").addEventListener("change", (event) => {
@@ -2006,13 +2025,30 @@
   $("#quote-text-button").addEventListener("mousedown", (event) => event.preventDefault());
   $("#quote-text-button").addEventListener("click", () => {
     if (!pendingQuote) return;
-    pushReviewUndo();
     const clean = pendingQuote.text.split(/\r?\n/).map((line) => line.trimEnd()).filter((line) => line.trim()).join("\n");
-    reviewQuotes.push({ ...pendingQuote, text: clean });
-    renderReviewQuotes();
-    const note = $("#review-note"); autoGrowReviewNote(); note.focus(); note.scrollTop = note.scrollHeight;
+    insertInlineQuote({ path: pendingQuote.path, start: pendingQuote.start, text: clean });
+    const note = $("#review-note"); note.scrollTop = note.scrollHeight;
     note.closest(".panel")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     $("#quote-text-button").hidden = true; window.getSelection()?.removeAllRanges(); pendingQuote = null;
+  });
+  $("#review-note").addEventListener("dblclick", (event) => {
+    const token = event.target.closest?.(".inline-quote"); if (token) openQuoteEditor(token);
+  });
+  $("#quote-edit-save").addEventListener("click", () => {
+    const text = $("#quote-edit-text").value.trim(); if (!editingQuoteToken || !text) return;
+    pushReviewUndo(); editingQuoteToken.dataset.text = text; editingQuoteToken.dataset.start = "-1";
+    editingQuoteToken.textContent = inlineQuotePreview(text); autoGrowReviewNote(); closeQuoteEditor();
+  });
+  $("#quote-edit-cancel").addEventListener("click", closeQuoteEditor);
+  document.addEventListener("selectionchange", () => {
+    const note = $("#review-note"); if (!note || document.activeElement !== note) return;
+    const selection = window.getSelection(); if (selection && selection.rangeCount && note.contains(selection.anchorNode)) reviewCaretRange = selection.getRangeAt(0).cloneRange();
+  });
+  document.addEventListener("selectionchange", () => {
+    const selection = window.getSelection(); if (!selection || !selection.rangeCount || selection.isCollapsed) return;
+    const nodeAt = (value) => (value?.nodeType === 1 ? value : value?.parentElement)?.closest?.("td[class*='diff-side-']");
+    const start = nodeAt(selection.anchorNode), end = nodeAt(selection.focusNode);
+    if (start && end && start !== end && !start.classList.contains(end.classList.contains("diff-side-old") ? "diff-side-old" : "diff-side-new")) selection.removeAllRanges();
   });
   window.addEventListener("scroll", () => { $("#quote-text-button").hidden = true; }, true);
   $("#top-book-picker").addEventListener("change", (event) => {

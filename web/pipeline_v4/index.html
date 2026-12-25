@@ -198,8 +198,7 @@
           <div class="panel">
             <label for="review-note">修改意见（填写后才退回修改）</label>
             <p class="hint">选中上方正文任意文字 → 点击选区旁“引用文本”按钮 → 引用会作为整体块放到这里。可展开整块编辑、删除；支持 Ctrl+Z / Ctrl+Y 撤销重做。</p>
-            <div id="review-quotes"></div>
-            <textarea id="review-note" rows="4" placeholder="说明要改的设定、角色、规则、节奏或细纲范围。会退回规划任务修改，不写正文。"></textarea>
+            <div id="review-note" class="review-note-editor" contenteditable="true" role="textbox" aria-label="修改意见" data-placeholder="说明要改的设定、角色、规则、节奏或细纲范围。会退回规划任务修改，不写正文。"></div>
             <div class="action-row">
               <button id="review-approve" class="primary-button" type="button">确认规划并授权第 1–3 章</button>
               <button id="review-revise" class="secondary-button" type="button">提交修改意见并退回</button>
@@ -299,6 +298,14 @@
     </div>
   </div>
   <button id="quote-text-button" class="quote-popover" type="button" hidden>引用文本</button>
+  <div id="quote-edit-dialog" class="dialog-backdrop" hidden>
+    <div class="dialog-card">
+      <h3>编辑整段引用</h3>
+      <p id="quote-edit-meta" class="hint"></p>
+      <textarea id="quote-edit-text" rows="9"></textarea>
+      <div class="dialog-actions"><button id="quote-edit-cancel" class="secondary-button" type="button">取消</button><button id="quote-edit-save" class="primary-button" type="button">保存整段引用</button></div>
+    </div>
+  </div>
   <script src="app.js"></script>
 </body>
 </html>
