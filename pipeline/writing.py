@@ -518,8 +518,6 @@ class WritingRunService:
         parent = self.get(run_id); book = self.store.get_book(parent["book_id"])
         if parent["mode"] != "drafting" or parent["status"] != "approved":
             raise ConflictError("只有已批准的正文批次可以继续下一批")
-        if int(book.get("publish_enabled", 0)):
-            raise ConflictError("启用发布的书请在前10章完成发布资料；超十章仅对仅写作书开放")
         last = max(parent.get("target_chapters") or [0]); next_batch = [last + 1, last + 2, last + 3]
         with self.store.transaction() as db:
             active = db.execute("SELECT id FROM writing_runs WHERE book_id=? AND status IN ('queued','running') LIMIT 1", (parent["book_id"],)).fetchone()

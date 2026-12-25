@@ -132,7 +132,9 @@ class ReleaseProfileService:
         state = json.loads(state_path.read_text(encoding="utf-8"))
         records = state.get("wordcount_records") or {}
         total = sum(int((records.get(str(n)) or {}).get("actual") or 0) for n in approved)
-        return {"due": total >= 20000, "total": total, "approved": approved, "unit": "visible_chars_v1"}
+        first_ten = all(n in approved for n in range(1, 11))
+        return {"due": first_ten and total >= 20000, "total": total, "approved": approved,
+                "first_ten": first_ten, "unit": "visible_chars_v1"}
 
     def existing(self, book_id: str) -> dict[str, Any] | None:
         with self.store.transaction() as db:
@@ -248,7 +250,9 @@ class ReleaseProfileService:
             return existing
         threshold = self._threshold_status(book_id)
         if not threshold["due"]:
-            raise ReleaseProfileNotDue(f"尚未达到 20,000 字：当前固定技能计数 {threshold['total']}")
+            if not threshold.get("first_ten"):
+                raise ReleaseProfileNotDue(f"必须先完成并批准前10章正文，才能生成发布资料；当前已通过章 {threshold['approved']}")
+            raise ReleaseProfileNotDue(f"前10章已通过但尚未达到发布资料门槛：当前固定技能计数 {threshold['total']} / 20000 字")
         run_dir = self.artifact_root / "release-profile" / request_id.replace("/", "_")[:100]
         run_dir.mkdir(parents=True, exist_ok=True); self.codex_home.mkdir(parents=True, exist_ok=True)
         skill = self.snapshot.skill_dir("story-publish")

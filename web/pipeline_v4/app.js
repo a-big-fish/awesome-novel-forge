@@ -988,7 +988,7 @@
     $("#review-approve").hidden = readonly; $("#review-revise").hidden = readonly;
     if (!planning) {
       const last = Math.max(...bundle.run.target_chapters);
-      const next = []; for (let n = last + 1; n <= Math.min(10, last + 3); n += 1) next.push(n);
+      const next = []; for (let n = last + 1; n <= Math.min(1000, last + 3); n += 1) next.push(n);
       $("#review-approve").textContent = next.length ? `通过本批并继续第 ${next.join("、")} 章` : "确认十章完成并停止";
       $("#review-revise").textContent = "提交修改意见并退回改稿";
     } else {
@@ -1209,7 +1209,7 @@
         $("#writing-reply-panel").hidden = false;
         $("#writing-reply").placeholder = "如果要退回改稿，请写具体修改要求（章节、人物、冲突、文字等）。";
         const last = Math.max(...latest.target_chapters);
-        const chapterLimit = detail.book.publish_enabled ? 10 : 1000;
+        const chapterLimit = 1000;
         const next = [];
         for (let n = last + 1; n <= Math.min(chapterLimit, last + 3); n += 1) next.push(n);
         const text = next.length ? `通过本批并继续第 ${next.join("、")} 章` : "确认十章完成并停止";
@@ -1237,16 +1237,13 @@
           await executeAndWait(child.id);
         });
       } else if (latest.status === "approved") {
-        if (!detail.book.publish_enabled) {
-          const last = Math.max(...latest.target_chapters);
-          const next = [last + 1, last + 2, last + 3];
-          addAction(actions, `继续生成第 ${next.join("、")} 章（仅写作书，不设十章上限）`, "primary-button", async () => {
-            const child = await api(`/writing-runs/${latest.id}/continue-next`, { method: "POST", body: {} });
-            await executeAndWait(child.id);
-          });
-        } else {
-          actions.append(node("span", "hint", "本批已通过。启用发布的书请在前10章完成发布资料；继续下一批由受控授权创建后继运行。"));
-        }
+        const last = Math.max(...latest.target_chapters);
+        const next = [last + 1, last + 2, last + 3];
+        addAction(actions, `继续生成第 ${next.join("、")} 章`, "primary-button", async () => {
+          const child = await api(`/writing-runs/${latest.id}/continue-next`, { method: "POST", body: {} });
+          await executeAndWait(child.id);
+        });
+        actions.append(node("span", "hint", "继续创作不受十章限制；发布资料只在前10章已通过并达到20,000字后才允许生成。"));
       } else if (latest.status === "changes_requested") {
         actions.append(node("span", "hint", "已退回修改；可在上方填写修改要求后显式续接，不会自动重跑。"));
       } else if (["cancelled", "failed"].includes(latest.status) && runMatchesProposal) {
@@ -1991,7 +1988,7 @@
         await refreshDetail(); state.reviewRunId = ""; showView("writing"); await executeAndWait(child.id);
       } else {
         const last = Math.max(...bundle.run.target_chapters);
-        const limit = bundle.book.publish_enabled ? 10 : 1000;
+        const limit = 1000;
         const next = []; for (let n = last + 1; n <= Math.min(limit, last + 3); n += 1) next.push(n);
         let authorizationId = bundle.run.authorization_id || null;
         if (next.length && !authorizationId) {
