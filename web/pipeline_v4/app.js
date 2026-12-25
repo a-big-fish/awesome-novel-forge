@@ -1243,15 +1243,14 @@
       runs.slice(0, 30).forEach((run) => {
         const row = node("div", "run-history-row");
         const head = node("div", "run-row"); head.style.border = "0"; head.style.padding = "0"; head.style.background = "transparent";
-        const titleNode = node("strong", "", `${run.mode === "planning" ? "开书规划" : `正文第 ${run.target_chapters.join("、")} 章`}`);
-        head.append(titleNode);
+        const titleText = `${run.mode === "planning" ? "开书规划" : `正文第 ${run.target_chapters.join("、")} 章`} · ${runLabel(run)}`;
         if (run.status === "awaiting_review") {
-          const statusButton = node("button", "ghost-button review-jump", runLabel(run));
+          const statusButton = node("button", "ghost-button review-jump", titleText);
           statusButton.type = "button";
           statusButton.addEventListener("click", () => openReviewRun(run.id));
           head.append(statusButton);
         } else {
-          head.append(node("span", "", runLabel(run)));
+          head.append(node("strong", "", titleText));
           if (run.status === "approved" && run.mode === "drafting") {
             const second = node("button", "ghost-button review-jump", "二次修改");
             second.type = "button"; second.title = "当前仅开放查看已通过批次；返修功能后置";
