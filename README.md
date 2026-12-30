@@ -1,15 +1,60 @@
 # 笔阵 · 多 Agent 小说工场
 
-M0 mock MVP:先不接真 Agent,用假 runner 打通「创作 → 阅读/审稿 → 自动返修循环 → 人工确认 → 归档」的最小闭环。
+## 当前主线（2026-12-30）
 
-## 当前状态（2026-12-21）
+当前生产主线是 `pipeline/` 下的本地创作流水线，不是旧 M0 mock：
 
-- 两条主线完成度差异很大，读代码前请先看这一节。
-- **市场情报（平台雷达已与 oh-story 融合）**：平台雷达的采集脚本、聚合器与分析规范都直接读取本机 oh-story skill（经本项目 `skills/oh-story` 联接，调用时解析、热更换）。流程：L1 榜单采集 → 同名快照复用 → `aggregate-rank.js` 聚合 → 服务侧 L2/L3 补充来源（fanqiehub / FanqieTracker）→ Codex 只读事实写报告（`network_access=false`，硬禁网）。报告结构沿用 skill 的 Phase 4 模板，不另定章节；L2/L3 另起一节并标注层级。
-- **创作流水线（仍是 M0 mock）**：状态机、护栏、审批、反馈合并、git 归档已可端到端跑通，但 `CodexRunner` 未实现，作者/读者/审稿人全部由 `fixtures/` 的假产物代替。真实接单 M1 未开始。
-- 审批按 MVP 约定**只确认、不驳回**；驳回返修路径已从状态机移除。
-- 模型层默认沿用本机 Codex CLI；也可在配置页保存自定义 Base URL、API Key 和模型池，通过 `/models` 拉取候选模型，并按顺序故障切换。当前 `.lllm_config` 使用 `DeepSeek-V4.1-Flash`。
-- 自动化测试 171 项（全量 `unittest discover -s tests`，含 M1 新流水线测试；市场融合层自身 80 项），覆盖状态机、护栏、模型配置、报告发布、采集解析、资源护栏、融合层（禁网参数/通用报告校验/同日快照/L1-L3 提示词/HTTP 快读/统计 CSV/分析提速）与新增流水线测试。真实番茄页面和第三方模型网关仍属运行时外部依赖。
+- **写作**：开书建议 → 作者确认 → 固定个人技能 `vendor/oh-story-personal-dev/` + Codex CLI 规划/正文/改稿 → 本地 Gate → 审阅/返修；创作不设十章硬上限，发布资料生成时才检查前 10 章与约 20,000 字门槛。
+- **版本化设定/大纲**：`设定/**/*.md`、`大纲/**/*.md` 可编辑，保存/恢复生成不可变版本，支持历史、diff、影响提示；写作运行绑定文档 bundle 摘要。
+- **审阅双轨**：批次审阅/返修 + 整书只读全局审稿；书级持久租约锁保证同书互斥、不同书可并行。
+- **监督续写**：只在作者批准最新批次后按预算排队下一批；支持暂停/恢复/取消、指数退避；不自动批准、不自动发布。
+- **发布**：发布资料确认 → 本机 `fanqie-auto-publish` 桥接（准备/创建/完本计划/批次/作者端只读核验）；发布工作台支持安装检测、安全下载、启动/停止、当前书隔离共享。启动准备页有“装配发布工作台”滑动开关：关闭时一键启动只处理写作环境，打开后依次检查发布器/Chrome/作者端登录。
+- **市场工作台**：原生融合到新 UI，市场风向/平台雷达报告、生成任务、进度、取消、日志、资源检查都在笔阵内完成；`pipeline/market_workbench.py` 只读复用旧 runner，不再依赖 8642 旧服务。
+- **观测**：结构化 JSONL 日志（递归脱敏）、`performance_checkpoints`、`GET /api/pipeline/logs`、`/api/pipeline/metrics` 聚合。
+- **书名/文件夹重命名**：书桌卡片“编辑”可随时改书名；文件夹名仅在未创建平台作品、无活动任务/书锁/发布器操作时允许，移动后同步发布资料与发布器操作路径。
+- **无思路/无书名建书**：书名可留空（默认用文件夹名），作者想法可留空（模型先给方向）；不改变输出 schema。
+- **审阅与续写**：审稿页左右双栏，未选中时显示占位提示；已通过批次在当前正文缺失时从运行快照回退原文；最新运行取消/失败但存在已批准批次时仍可“继续生成下一批”。
+- **交互**：开书建议吸顶跳转、发布工作台装配滑钮（纯控制侧）、导航活动红点、底部终端终止任务二次确认、市场风向/平台雷达合并为一个入口。
+- **边界**：公网/远程 8651、Cloudflare、OS 级沙箱、审批 agent、完整插件化、独立调查模块仍后置，未启用；`market/` 与 `vendor/` 不被新流水线改写。
+
+## 当前主流程（竖向）
+
+```mermaid
+flowchart TD
+    A[登记书] --> B[建议草稿]
+    B -->|作者确认| C[简报确认]
+    C -->|启动规划| D[规划]
+    D -->|Gate 通过| E[规划待审]
+    E -->|通过| F[规划批准]
+    E -->|退回/续接| D
+    F -->|授权 1–3 章| G[正文]
+    G -->|Gate 通过| H[批次待审]
+    H -->|通过| I[批次批准]
+    H -->|退回/续接| G
+    I -->|继续下一批| G
+    I -->|发起返修| J[返修]
+    J -->|Gate 通过| K[返修待审]
+    K -->|通过| L[返修批准]
+    L -->|继续下一批| G
+    I -->|前10章批准且≥20,000字| M[发布资料草稿]
+    M -->|作者确认| N[发布资料确认]
+    N -->|prepare/创建| O[平台作品]
+    O -->|计划/确认批次| P[前10章提交]
+    P -->|作者端只读核验| Q[作者端可读]
+```
+
+更细的写作运行、发布资料、全局审稿、监督续写、市场任务、书级锁和发布器操作状态机见 [STATE_MACHINE.md](docs/development/STATE_MACHINE.md)。
+
+快速运行：
+
+```powershell
+python -m pipeline.server
+# http://127.0.0.1:8650/
+```
+
+文档入口见 [docs/README.md](docs/README.md)。当前状态与证据见 [IMPLEMENTATION_STATUS.md](docs/development/IMPLEMENTATION_STATUS.md)、[PRD](docs/pipeline/PRD_INVESTIGATE_WRITE_PUBLISH_REVIEW.md)、[WBS](docs/pipeline/WBS_MVP.md) 和 [本地缺口实施契约](docs/development/LOCAL_MVP_GAP_PLAN.md)。运行/排障见 [RUNBOOK.md](docs/development/RUNBOOK.md)，当前架构见 [ARCHITECTURE.md](docs/development/ARCHITECTURE.md)，测试见 [TESTING.md](docs/development/TESTING.md)，API 见 [API_REFERENCE.md](docs/development/API_REFERENCE.md)，状态机见 [STATE_MACHINE.md](docs/development/STATE_MACHINE.md)，拆书/全文适配设计见 [DECONSTRUCTION_AND_FULLTEXT_ADAPTATION_PLAN.md](docs/development/DECONSTRUCTION_AND_FULLTEXT_ADAPTATION_PLAN.md)。2026-12-22 的真实平台验收事实保留在 [MVP 验收报告](docs/pipeline/MVP_ACCEPTANCE_REPORT.md)。
+
+> 以下 M0/旧市场章节保留为历史资料；旧 `worker.engine`、`worker.runner.MockRunner`、`db/ui-demo.db` 不是新流水线事实来源。
 
 ## 已实现
 
@@ -27,25 +72,26 @@ M0 mock MVP:先不接真 Agent,用假 runner 打通「创作 → 阅读/审稿 �
 - 市场 Skill 指向本机 oh-story(`market/skill_source.py`):规范与采集脚本在调用时解析,更新本机 skill 即热更换;项目自有口径留在 `prompt/profiles/`
 - 静态 UI Demo:`demo/index.html`
 
-## 尚未实现
+## 当前后置/未实现
 
-- `CodexRunner`:真实 `codex exec` 驱动的作者/读者/审稿人(M1)
-- 拆书:epub 摄取、analyst、`agents/schemas/`、`agents/loader.py`
-- 开书向导页与 `POST /api/books`(目前只有 `scripts/new_book.py`)
-- SSE:前端为 3 秒轮询
-- 卷末工作流(M5)、调研工作流拓扑
-- 市场模块的多平台 Profile(目前仅番茄长篇/短篇)
+- 拆书/导入长任务：`story-import` / `story-long-analyze` 与 TomatoNovelDownloader 的融合设计已落盘，尚未实现任务表、保活/预算/续跑。
+- 设定/大纲/人物卡修改后的全文复核状态：随时编辑已实现，`needs_review` 一轮复核状态机尚未实现。
+- 发布资料改名/主题变更后的全文适配：设计已落盘，尚未实现确定性改名/语义适配任务。
+- 公网/远程 8651、Cloudflare、OS 级沙箱、审批 agent：按后置 PRD 保持未启用。
+- 完整插件化、独立调查模块：仍后置。
+- 真实平台端到端复验、干净机器真实下载/安装：需作者本人/真实环境，尚未完成。
+- 旧市场 8642 工作台：仅保留历史兼容入口，新 UI 不再依赖。
 
 ## 快速运行
 
 ```powershell
 cd E:\novels\multi-agent-novel-creator
-python -m unittest discover -s tests -v
-python scripts\demo_m0.py
-```
+python -m pipeline.server
+# http://127.0.0.1:8650/
 
- Demo 会建立《雾锁长河》示例工作区,执行一批 mock 流水线:
-第一轮红牌自动返修,第二轮到达人工设定的轮次上限后等待人工确认;确认后归档并提交 git。
+# 新流水线定向测试（当前 384 项）
+python -m unittest tests.test_pipeline_skills tests.test_pipeline_codex_adapter tests.test_pipeline_runtime tests.test_pipeline_store tests.test_pipeline_publisher_gateway tests.test_pipeline_proposals tests.test_pipeline_release_profiles tests.test_pipeline_writing tests.test_pipeline_gates tests.test_pipeline_publisher_facts tests.test_pipeline_publishing tests.test_pipeline_author_verify tests.test_pipeline_workspaces tests.test_pipeline_environment tests.test_pipeline_console tests.test_pipeline_market_context tests.test_pipeline_metrics tests.test_pipeline_workspace_integrity tests.test_pipeline_remote_access tests.test_pipeline_server tests.test_pipeline_server_p1 tests.test_pipeline_server_p2 tests.test_pipeline_server_publishing tests.test_pipeline_documents tests.test_pipeline_book_locks tests.test_pipeline_observability tests.test_pipeline_publisher_setup tests.test_pipeline_global_review tests.test_pipeline_supervisor tests.test_pipeline_local_integration tests.test_pipeline_performance_smoke tests.test_pipeline_market_workbench tests.test_pipeline_settings tests.test_pipeline_book_admin -q
+```
 
 ## 默认配置
 

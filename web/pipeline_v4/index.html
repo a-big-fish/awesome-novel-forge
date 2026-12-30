@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>笔阵 · 调查写作发布流水线</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -14,14 +15,15 @@
         <div><h1>笔阵</h1><p>本地创作流水线</p></div>
       </div>
       <nav aria-label="主导航">
-        <button class="nav-item active" data-view="setup"><span>00</span>启动准备</button>
+        <button class="nav-item active" data-view="setup"><span>00</span>启动准备<span class="nav-activity-dot" hidden aria-hidden="true"></span></button>
         <button class="nav-item" data-view="desk"><span>01</span>书桌</button>
         <button class="nav-item" data-view="proposal"><span>02</span>开书建议 <em>P1</em></button>
-        <button class="nav-item" data-view="market"><span>03</span>市场风向</button>
-        <button class="nav-item" data-view="writing"><span>04</span>创作 <em>P2</em></button>
-        <button class="nav-item" data-view="review"><span>05</span>审稿 <em>初版</em></button>
-        <button class="nav-item" data-view="release"><span>06</span>发布资料 <em>P3</em></button>
-        <button class="nav-item" data-view="system"><span>07</span>系统诊断</button>
+        <button class="nav-item" data-view="market"><span>03</span>市场风向<span class="nav-activity-dot" hidden aria-hidden="true"></span></button>
+        <button class="nav-item" data-view="documents"><span>04</span>设定与大纲</button>
+        <button class="nav-item" data-view="writing"><span>05</span>创作 <em>P2</em><span class="nav-activity-dot" hidden aria-hidden="true"></span></button>
+        <button class="nav-item" data-view="review"><span>06</span>审稿 <em>初版</em><span class="nav-activity-dot" hidden aria-hidden="true"></span></button>
+        <button class="nav-item" data-view="release"><span>07</span>发布资料 <em>P3</em><span class="nav-activity-dot" hidden aria-hidden="true"></span></button>
+        <button class="nav-item" data-view="system"><span>08</span>系统诊断</button>
       </nav>
       <a class="repo-link" href="https://github.com/a-big-fish/awesome-novel-forge" target="_blank" rel="noopener noreferrer" aria-label="GitHub 官方仓库 awesome-novel-forge">
         <svg class="repo-icon" viewBox="0 0 16 16" width="18" height="18" role="img" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.2 1.87.86 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A7.995 7.995 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
@@ -58,17 +60,44 @@
         <div id="setup-summary" class="panel setup-summary">
           <h3 id="setup-headline">正在检查环境…</h3>
           <p id="setup-message" class="muted"></p>
+          <div class="publisher-toggle-row">
+            <label class="switch" for="publisher-toggle">
+              <input type="checkbox" id="publisher-toggle" role="switch" aria-describedby="publisher-toggle-help">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              <span class="switch-label">装配发布工作台</span>
+            </label>
+            <span id="publisher-toggle-status" class="form-status" role="status"></span>
+            <button id="check-author-env" class="secondary-button" type="button">检查作者端环境</button>
+          </div>
+          <p id="publisher-toggle-help" class="hint">关闭：只准备写作环境，一键启动不检查发布器与平台；打开：一键启动会依次检查/启动发布器仓库与依赖、发布器服务、专用 Chrome，并检查作者端登录（只共享当前书目录）。</p>
           <div class="action-row"><button id="start-all-setup" class="primary-button" type="button">一键启动缺失环境</button><button id="refresh-setup" class="secondary-button" type="button">重新检查环境</button><span id="setup-refresh-status" class="form-status" role="status"></span></div>
         </div>
-        <div id="setup-job" class="panel setup-job" hidden>
-          <div class="setup-job-head"><strong id="setup-job-label">环境任务</strong><span id="setup-job-state"></span><button id="setup-job-cancel" class="secondary-button" type="button">终止环境任务</button></div>
-          <progress id="setup-progress" max="100" value="0" aria-label="环境配置进度"></progress>
-          <div class="setup-job-foot"><span id="setup-job-percent">0%</span><span id="setup-job-message"></span></div>
+        <div id="setup-jobs-wrap" hidden>
+          <div class="section-head"><h3>环境任务</h3><span class="muted">不同资源可并行；同一资源需等前一个结束</span></div>
+          <div id="setup-jobs" class="setup-jobs" aria-live="polite"></div>
         </div>
-        <div class="section-head"><h3>核心写作环境</h3><span class="muted">缺任何一项都会阻止真实生成</span></div>
-        <div id="setup-core" class="setup-grid"></div>
-        <div class="section-head"><h3>发布器与平台环境</h3><span class="muted">另需本机发布器依赖、专用 Chrome 和作者本人登录</span></div>
-        <div id="setup-platform" class="setup-grid"></div>
+        <div class="setup-columns">
+          <div id="setup-done-column" class="setup-column">
+            <div class="setup-column-head">
+              <h3>已完成环境</h3>
+              <span id="setup-done-count" class="muted"></span>
+            </div>
+            <div id="setup-done-list" class="setup-column-list"></div>
+            <button id="setup-done-toggle" class="secondary-button setup-done-toggle" type="button" hidden></button>
+            <div id="setup-platform-off-note" class="panel setup-platform-off" hidden>
+              <h4>发布工作台未装配</h4>
+              <p class="hint">当前只准备写作环境：一键启动会跳过发布器仓库/依赖、发布器服务、专用 Chrome 与作者端登录。需要开书、完本计划、批量提交或作者端核验时，先打开上方“装配发布工作台”。</p>
+            </div>
+          </div>
+          <div id="setup-pending-column" class="setup-column">
+            <div class="setup-column-head">
+              <h3>未完成环境</h3>
+              <span id="setup-pending-count" class="muted"></span>
+            </div>
+            <div id="setup-pending-list" class="setup-column-list"></div>
+            <p id="setup-pending-empty" class="setup-empty-note" hidden>当前没有未完成环境。</p>
+          </div>
+        </div>
         <div class="section-head"><h3>三个模块的拆卸边界</h3><span class="muted">可不用调查；也可对某本书不启用发布</span></div>
         <div id="setup-modules" class="setup-grid"></div>
         <div id="setup-model-panel" class="panel setup-model">
@@ -102,7 +131,7 @@
         </div>
         <div class="section-head"><h3>登记新书</h3><span class="muted">P1 · 仅建档与开书建议，不写正文</span></div>
         <form id="new-book-form" class="new-book-form">
-          <label>书名<input id="new-book-title" name="title" maxlength="80" placeholder="先填写工作书名" required></label>
+          <label>书名（可选）<input id="new-book-title" name="title" maxlength="80" placeholder="可留空：默认用文件夹名作为工作书名"></label>
           <label>存放位置（已存在的父目录）<span class="input-picker"><input id="new-book-parent" name="parent_directory" placeholder="例如 E:\novels" required><button id="choose-book-parent" class="secondary-button" type="button">选择文件夹</button></span></label>
           <label>新书文件夹名<input id="new-book-folder" name="folder_name" maxlength="80" placeholder="例如 她不再回头" required></label>
           <button type="submit" class="primary-button">建立工作目录并登记</button>
@@ -124,8 +153,8 @@
       <section class="view" data-panel="proposal">
         <div id="proposal-empty" class="placeholder">
           <p class="eyebrow">P1 · 开书建议与作者共创</p>
-          <h3>先从一句想法开始</h3>
-          <p>在书桌选择一本新书后，写下你想写的方向。系统只依据你的输入与回答提出创作建议，不调用市场情报、不下载拆书，也不自动写正文。</p>
+          <h3>从一句想法开始，也可以先留空</h3>
+          <p>在书桌选择一本新书后，写下你想写的方向；暂时没有想法也可以留空，让模型先给出几个方向。系统只依据你的输入与回答提出创作建议，不调用市场情报、不下载拆书，也不自动写正文。</p>
           <div class="checks"><span>不依赖市场报告</span><span>模型建议 ≠ 作者确认</span><span>关键问题逐项落版本</span></div>
         </div>
         <div id="proposal-workbench" hidden>
@@ -133,9 +162,10 @@
             <div><p class="eyebrow" id="proposal-book-label">未选择书</p><h3 id="proposal-book-title">开书建议</h3></div>
             <span id="proposal-version" class="version-tag">尚无草稿</span>
           </div>
+          <div id="proposal-sticky-actions" class="proposal-sticky-actions" hidden></div>
           <div id="idea-panel" class="panel">
-            <label for="idea-input">作者创作想法</label>
-            <textarea id="idea-input" rows="5" maxlength="6000" placeholder="例如：想写一个女主失去旧身份后主动重建生活的现代故事；偏女频、快节奏，希望标题有反差，不写狗血误会……"></textarea>
+            <label for="idea-input">作者创作想法（可留空）</label>
+            <textarea id="idea-input" rows="5" maxlength="6000" placeholder="可留空：没有想法时让模型先给方向；也可以写一两句话"></textarea>
             <div id="market-reference-panel" class="market-reference" hidden>
               <div class="section-head"><h4>现状分析参考（可选）</h4><span id="market-reference-status" class="muted"></span></div>
               <p class="hint">来自本机已生成的市场报告结论，会标注来源、报告期与哈希；不调用、不修改市场采集模块。它只是参考，不是作者指令，也不能当平台承诺。</p>
@@ -146,7 +176,7 @@
               <button id="generate-proposal" class="primary-button" type="button">调用真实 Codex 生成开书建议</button>
               <span id="generate-status" class="form-status" role="status"></span>
             </div>
-            <p class="hint">会调用本机 Codex CLI 与模型，可能耗时并产生调用费用；这不是市场情报分析。</p>
+            <p class="hint">会调用本机 Codex CLI 与模型，可能耗时并产生调用费用；这不是市场情报分析。想法留空时，模型会先给出几个方向供你挑选。</p>
           </div>
           <div id="proposal-error" class="notice error" role="alert" hidden></div>
           <div id="proposal-draft" class="proposal-draft"></div>
@@ -154,11 +184,82 @@
       </section>
 
       <section class="view" data-panel="market">
-        <div class="section-head"><div><p class="eyebrow">03 · 市场风向 · 本机旧服务接入</p><h3>市场风向与平台雷达报告</h3></div><div class="action-row"><span id="market-job-status" class="muted"></span><button id="market-generate" class="primary-button" type="button">用旧市场工作台生成最新报告</button></div></div>
-        <p class="hint">报告读取自本机旧市场工作台已落盘文件；“生成最新报告”只是代理到已运行的旧市场服务（127.0.0.1:8642），新工作台不重写采集器。开书建议里的“现状分析参考”是单独可选的引用，不会自动混用。</p>
+        <div class="section-head market-head">
+          <div><p class="eyebrow">03 · 市场风向 · 原生工作台</p><h3>市场风向与平台雷达报告</h3></div>
+        </div>
+        <p class="hint">市场风向与平台雷达已合并为一个原生模块：报告读取、生成任务、进度、取消、日志都在笔阵内完成；生成会调用本机 Codex CLI 与模型，可能耗时并产生费用。</p>
+        <div id="market-controls" class="panel market-controls">
+          <div class="market-controls-row market-kind-row">
+            <label>报告类型<select id="market-kind"><option value="market">市场风向</option><option value="platform">平台雷达</option></select></label>
+          </div>
+          <div id="market-controls-market" class="market-controls-row">
+            <label>报告月份（可选，YYYY-MM）<input id="market-date" type="text" maxlength="7" placeholder="YYYY-MM" autocomplete="off"></label>
+            <button id="market-generate-market" class="primary-button" type="button">生成最新市场报告</button>
+          </div>
+          <div id="market-controls-platform" class="market-controls-row" hidden>
+            <label>平台<select id="market-profile"></select></label>
+            <label>采集模式<select id="market-collector-mode"><option value="http">http（无窗口）</option><option value="headed">headed（打开浏览器）</option></select></label>
+            <label>并行采集数<select id="market-workers"><option value="1">1</option><option value="2" selected>2</option><option value="4">4</option></select></label>
+            <label>分析档位<select id="market-depth"><option value="fast">fast</option><option value="deep">deep</option></select></label>
+            <button id="market-generate-platform" class="primary-button" type="button">生成平台报告</button>
+          </div>
+          <p id="market-resource-status" class="hint" role="status" hidden></p>
+          <p id="market-job-status" class="form-status" role="status"></p>
+        </div>
+        <div id="market-job-panel" class="panel market-job-panel" hidden></div>
         <div class="market-library">
           <div id="market-report-list" class="market-report-list">正在读取报告…</div>
           <article id="market-report-body" class="panel market-report-body"><p class="hint">请选择左侧报告。</p></article>
+        </div>
+      </section>
+
+      <section class="view" data-panel="documents">
+        <div id="documents-empty" class="placeholder">
+          <p class="eyebrow">04 · 设定与大纲</p>
+          <h3>版本化的设定与大纲</h3>
+          <p>先在书桌选择一本书。这里只编辑书目录下 <code>设定/**/*.md</code> 与 <code>大纲/**/*.md</code>；每次保存都生成新版本，不覆盖旧版本。保存前会分析可能受影响的设定、大纲与正文，但只提示、不自动改稿。</p>
+          <div class="checks"><span>保存带版本校验</span><span>冲突不静默覆盖</span><span>历史可比较与恢复</span><span>影响只提示</span></div>
+        </div>
+        <div id="documents-workbench" hidden>
+          <div class="proposal-head">
+            <div><p class="eyebrow" id="documents-book-label">未选择书</p><h3 id="documents-book-title">设定与大纲</h3></div>
+            <span id="documents-count" class="version-tag">—</span>
+          </div>
+          <div id="documents-error" class="notice error" role="alert" hidden></div>
+          <div class="documents-layout">
+            <aside class="panel documents-list-panel">
+              <div class="section-head"><h4>文件</h4><button id="documents-refresh" class="secondary-button" type="button">刷新</button></div>
+              <div id="documents-list"></div>
+            </aside>
+            <div class="documents-editor-panel">
+              <div id="doc-empty-editor" class="panel"><p class="hint">从左侧选择一个设定或大纲文件开始编辑。首次读取会把现有文件登记为初始版本。</p></div>
+              <div id="doc-editor" hidden>
+                <div class="panel">
+                  <div class="doc-editor-head">
+                    <div><strong id="doc-path"></strong><span id="doc-version" class="muted"></span></div>
+                    <span id="doc-dirty" class="setup-badge">与已载入版本一致</span>
+                  </div>
+                  <div id="doc-conflict" class="notice error" role="alert" hidden></div>
+                  <textarea id="doc-content" class="doc-editor-textarea" rows="18" spellcheck="false" aria-label="文档内容"></textarea>
+                  <label for="doc-note">版本说明（可选）<input id="doc-note" type="text" maxlength="200" placeholder="例如：补全主角动机；保存与恢复都会记录"></label>
+                  <div class="action-row">
+                    <button id="doc-save" class="primary-button" type="button">保存为新版本</button>
+                    <button id="doc-cancel" class="secondary-button" type="button">取消修改</button>
+                    <button id="doc-impact-preview" class="secondary-button" type="button">预览影响</button>
+                    <span id="doc-status" class="form-status" role="status"></span>
+                  </div>
+                  <p class="hint">保存会带上你载入时的内容摘要；如果文件已被外部修改，后端会拒绝覆盖并提示重新载入。恢复历史版本也会生成新版本，不删除旧版本。</p>
+                </div>
+                <div id="doc-impact-panel" class="panel" hidden></div>
+                <div id="doc-result" class="panel" hidden></div>
+                <div id="doc-diff-panel" class="panel" hidden></div>
+                <div class="panel">
+                  <div class="section-head"><h4>历史版本</h4><span id="doc-history-count" class="muted"></span></div>
+                  <div id="doc-history"></div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -181,21 +282,42 @@
           </div>
           <div id="writing-actions" class="action-row"></div>
           <div id="writing-history"></div>
+          <details id="supervisor-panel" class="panel supervisor-panel">
+            <summary>监督自动续写（高级）</summary>
+            <div class="section-head"><span class="muted">只排队下一批，不自动批准 / 不自动发布</span></div>
+            <p class="hint">监督器只在最新批次已由作者批准后，按预算自动排队下一批；不会自动批准、不会自动过 Gate、不会自动发布。达到预算或连续失败会停止，暂停/取消后不会继续排队。</p>
+            <div class="supervisor-form">
+              <label>最多批数<input id="supervisor-max-batches" type="number" min="1" max="100" step="1" value="3"></label>
+              <label>最多章数<input id="supervisor-max-chapters" type="number" min="1" max="300" step="1" value="9"></label>
+              <label>间隔秒<input id="supervisor-interval" type="number" min="1" step="1" value="5"></label>
+              <label>退避秒<input id="supervisor-backoff" type="number" min="1" step="1" value="30"></label>
+              <button id="supervisor-start" class="primary-button" type="button">启动监督</button>
+            </div>
+            <p id="supervisor-status" class="form-status" role="status"></p>
+            <div id="supervisor-list" class="supervisor-list"></div>
+          </details>
         </div>
       </section>
 
       <section class="view" data-panel="review">
-        <div id="review-empty" class="placeholder">
-          <p class="eyebrow">05 · 审稿 · 规划/正文批次初版</p>
-          <h3>从“待你审阅”进入审稿</h3>
-          <p>目前支持开书规划与正文批次的待审初版：从“创作”的运行历史点击“待你审阅”，查看设定/大纲/细纲或本轮正文，并可直接通过或填写修改意见退回。整稿/分卷诊断仍是后置功能，不做假审稿。</p>
-          <div id="review-list" class="review-list"></div>
-        </div>
-        <div id="review-workbench" hidden>
-          <div class="proposal-head">
-            <div><p class="eyebrow">05 · 审稿 · 规划/正文批次初版</p><h3 id="review-heading">规划/正文审稿</h3></div>
-            <span id="review-status" class="version-tag">待你审阅</span>
-          </div>
+        <div class="review-layout">
+          <aside class="panel review-list-panel">
+            <div class="section-head"><h4>审稿列表</h4><span class="muted">待审 / 已通过批次</span></div>
+            <div id="review-list" class="review-list"></div>
+          </aside>
+          <div id="review-detail" class="panel review-detail">
+            <div id="review-placeholder" class="review-placeholder">
+              <p>请点击左侧具体审查项，以查看写手的最终总结</p>
+            </div>
+            <div id="review-workbench" hidden>
+              <div id="review-final-block" class="review-final-block">
+                <div class="section-head"><h4>写手最终总结</h4><span class="muted">只读 · 该运行保存的 AI 最终回复</span></div>
+                <pre id="review-final-summary" class="review-final-summary"></pre>
+              </div>
+              <div class="proposal-head">
+                <div><p class="eyebrow">06 · 审稿 · 规划/正文批次初版</p><h3 id="review-heading">规划/正文审稿</h3></div>
+                <span id="review-status" class="version-tag">待你审阅</span>
+              </div>
           <div id="review-meta" class="notice"></div>
           <label id="review-show-all-wrap" class="hint" for="review-show-all"><input id="review-show-all" type="checkbox"> 显示全部正文（默认只显示本批目标章节）</label>
           <div id="review-artifacts"></div>
@@ -209,6 +331,33 @@
             </div>
             <p id="review-error" class="form-status" role="status"></p>
           </div>
+          <div id="review-revision-panel" class="panel revision-panel" hidden>
+            <div class="section-head"><h4>二次修改（已通过批次）</h4><span class="muted">不覆盖旧版本，不自动继续下一批</span></div>
+            <p class="hint">对已通过的正文/返修批次发起返修会新建一个排队任务，旧版本仍可查看；返修完成后仍要走 Gate 与作者审阅。只有作者批准后，后续批次才会被监督器排队。</p>
+            <div class="action-row"><button id="review-revision-open" class="secondary-button" type="button">二次修改</button></div>
+            <div id="review-revision-form" hidden>
+              <label for="review-revision-input">返修要求（必填）</label>
+              <textarea id="review-revision-input" rows="4" maxlength="4000" placeholder="说明要改的章节、人物动机、冲突、节奏或文字；会新建返修任务，不覆盖旧版本。"></textarea>
+              <div class="action-row">
+                <button id="review-revision-submit" class="primary-button" type="button">提交返修并排队</button>
+                <button id="review-revision-cancel" class="secondary-button" type="button">收起</button>
+                <span id="review-revision-status" class="form-status" role="status"></span>
+              </div>
+            </div>
+          </div>
+          </div>
+        </div>
+        </div>
+        <div class="section-head"><h3>全局审稿（整书只读）</h3><span class="muted">只诊断，不改稿 / 不批准 / 不发布</span></div>
+        <div id="global-review-panel" class="panel global-review-panel">
+          <p class="hint">全局审稿在整书根目录只读运行固定 story-review 技能，输出摘要与问题清单；它不会自动修改设定/大纲/正文，不会批准批次，也不会发布。问题可逐条转为局部返修，但返修仍会新建排队任务，需要你另行执行与审阅。</p>
+          <label for="global-review-instructions">审稿补充要求（可选）</label>
+          <textarea id="global-review-instructions" rows="3" maxlength="4000" placeholder="例如：重点检查前十章的伏笔回收、人物动机一致性与节奏断点；不要改稿。"></textarea>
+          <div class="action-row">
+            <button id="global-review-start" class="primary-button" type="button">发起全局审稿（排队）</button>
+            <span id="global-review-status" class="form-status" role="status"></span>
+          </div>
+          <div id="global-review-list" class="global-review-list"></div>
         </div>
       </section>
 
@@ -216,7 +365,7 @@
         <div id="release-empty" class="placeholder">
           <p class="eyebrow">P3 · 正式开书信息（发布资料）</p>
           <h3>约 20,000 字后才生成并确认</h3>
-          <p>先在书桌选择一本书。只有已通过 Gate 并获批准的十章达到固定技能 20,000 字门槛，才允许调用真实 story-publish 生成资料。平台开书、计划、批量回执与作者端核验由本机发布器工作台完成，本页负责发布资料确认。</p>
+          <p>先在书桌选择一本书。只有已通过 Gate 并获批准的十章达到固定技能 20,000 字门槛，才允许调用真实 story-publish 生成资料。平台开书、计划、批量回执与作者端核验由本页的本机发布器桥接完成；真实平台动作仍需作者本人登录与确认。</p>
         </div>
         <div id="release-workbench" hidden>
           <div class="proposal-head">
@@ -254,27 +403,53 @@
               <span id="release-status" class="form-status" role="status"></span>
             </div>
           </div>
+          <div id="publisher-disabled-note" class="panel publisher-disabled-note" hidden>
+            <h4>发布工作台未装配</h4>
+            <p class="hint">当前只准备写作环境，发布器与平台桥接未启用；本书启用发布模块后，发布资料生成与确认仍可使用。需要开书、完本计划、批量提交与作者端核验时，请先到“启动准备”打开“装配发布工作台”。</p>
+            <div class="action-row"><button id="publisher-disabled-go-setup" class="secondary-button" type="button">去启动准备装配发布工作台</button></div>
+          </div>
           <div id="platform-bridge" class="panel" hidden>
-            <div class="section-head"><h4>本机发布器与平台作品</h4><span class="muted">过渡期：原生工作台继续共存</span></div>
+            <div class="section-head"><h4>本机发布器与平台作品</h4><span class="muted">桥接已接入；原生工作台继续共存</span></div>
             <div id="platform-status"></div>
             <div id="platform-actions" class="action-row"></div>
             <div id="platform-history"></div>
-            <p class="hint">新工作台已能读取连接/作品关联并准备开书表单；真正创建、完本计划和批量提交/作者端核验暂由发布器原生工作台完成。两个入口共用同一后端与持久幂等，不会各建一份书。</p>
+            <p class="hint">新工作台已接入开书准备/创建、完本计划、批量提交与作者端核验按钮；真实平台动作仍需作者本人登录与确认，本次改动未重新验证真实平台写流程。新工作台与发布器原生工作台共用同一后端与持久幂等，不会各建一份书。</p>
+          </div>
+          <div id="publisher-setup-panel" class="panel publisher-setup-panel">
+            <div class="section-head"><h4>发布工作台安装与启动</h4><span id="publisher-setup-badge" class="muted">读取中…</span></div>
+            <p class="hint">安装并启动相邻的 fanqie-auto-publish 发布器；启动时只把当前书目录共享给它。真实平台动作仍需作者本人登录并在平台确认，本次改动未重新验证真实平台写流程。</p>
+            <div id="publisher-setup-status"></div>
+            <p id="publisher-setup-message" class="form-status" role="status"></p>
+            <div id="publisher-setup-actions" class="action-row"></div>
+            <div id="publisher-setup-jobs" class="setup-jobs"></div>
+            <div class="section-head"><h4>当前书共享范围</h4><span class="muted">只共享当前书</span></div>
+            <div id="publisher-share"></div>
           </div>
         </div>
       </section>
 
       <section class="view" data-panel="system">
         <div class="section-head"><h3>运行性能</h3><button id="refresh-metrics" class="secondary-button" type="button">刷新指标</button></div>
-        <p class="hint">只读聚合指标：不包含正文、路径、账号或 API Key。当前为进程内自启动累计，重启后清零；首输出延迟尚未做事件级埋点。</p>
+        <p class="hint">只读聚合指标：不包含正文、路径、账号或 API Key。API 路由计数为进程内自启动累计，重启后清零；写作、发布、环境任务、全局审稿、监督与文档保存的性能检测点持久写入数据库，重启不清零。首输出延迟已按事件级记录，旧运行显示为空。</p>
         <div id="metrics-panel" class="metrics-panel">读取中…</div>
+        <div class="section-head"><h3>结构化日志</h3><span class="muted">本机 JSONL · 已脱敏</span></div>
+        <div class="panel log-panel">
+          <div class="log-filters">
+            <label>级别<select id="log-level"><option value="">全部</option><option value="INFO">INFO</option><option value="WARNING">WARNING</option><option value="ERROR">ERROR</option></select></label>
+            <label>事件（精确匹配）<input id="log-event" type="text" placeholder="例如 writing.run.finished"></label>
+            <button id="log-refresh" class="secondary-button" type="button">刷新日志</button>
+            <span id="log-status" class="form-status" role="status"></span>
+          </div>
+          <p class="hint">只读最近 200 条结构化日志；显示时间、级别、事件、请求/书/运行 id 与紧凑字段。日志写入前已递归脱敏，页面不回显密钥、Cookie 或完整正文。</p>
+          <div id="log-list" class="log-list">读取中…</div>
+        </div>
         <div class="section-head"><h3>固定写作技能</h3><span class="ok-tag">完整性已验证</span></div>
         <div id="skill-card" class="info-card"></div>
         <div class="section-head"><h3>运行边界</h3></div>
         <div class="boundary-grid">
           <article><span>写作用语</span><strong id="skill-label">—</strong><p>个人定制基线，非上游原版；含自定义改动。</p></article>
-          <article><span>前端覆盖</span><strong>P1–P5 已接入桥接</strong><p>新书登记与目录创建、开书建议、创作审阅、发布资料、本机发布器桥接与作者端核验已接入；真实创建/计划/批次写流程仍待端到端验收。</p></article>
-          <article><span>市场模块</span><strong>只读现状参考</strong><p>只读已生成的最新平台雷达长篇报告结论带来源哈希，不调用、不修改采集器或其他市场模块。</p></article>
+          <article><span>前端覆盖</span><strong>P1–P5 已接入桥接</strong><p>新书登记与目录创建、开书建议、设定/大纲版本、创作审阅、发布资料、本机发布器安装/启动/桥接与作者端核验均已接入；真实平台动作仍需作者本人登录与确认，本次改动未重新验证。</p></article>
+          <article><span>市场模块</span><strong>原生工作台</strong><p>市场风向与平台雷达报告在笔阵内读取、生成、取消与查看日志；开书建议里的“现状分析参考”仍只读已生成报告结论并带来源哈希，不自动混用。</p></article>
           <article><span>生产数据</span><strong id="schema-label">—</strong><p>与 M0 演示库分离；不把示例数据当真实状态。</p></article>
         </div>
       </section>
@@ -308,6 +483,27 @@
       <p id="quote-edit-meta" class="hint"></p>
       <textarea id="quote-edit-text" rows="9"></textarea>
       <div class="dialog-actions"><button id="quote-edit-cancel" class="secondary-button" type="button">取消</button><button id="quote-edit-save" class="primary-button" type="button">保存整段引用</button></div>
+    </div>
+  </div>
+  <div id="ai-final-dialog" class="dialog-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="ai-final-title" aria-describedby="ai-final-message">
+    <div class="dialog-card ai-final-card">
+      <h3 id="ai-final-title">AI 最终回复</h3>
+      <pre id="ai-final-message" class="ai-final-message"></pre>
+      <div class="dialog-actions"><button id="ai-final-close" class="secondary-button" type="button">关闭</button></div>
+    </div>
+  </div>
+  <div id="book-rename-dialog" class="dialog-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="book-rename-heading" aria-describedby="book-rename-current">
+    <div class="dialog-card book-rename-card">
+      <h3 id="book-rename-heading">编辑书名 / 重命名文件夹</h3>
+      <p id="book-rename-current" class="book-rename-current"></p>
+      <label>书名<input id="book-rename-title-input" type="text" maxlength="80" autocomplete="off"></label>
+      <label>文件夹名<input id="book-rename-folder-input" type="text" maxlength="80" autocomplete="off"></label>
+      <p id="book-rename-warning" class="book-rename-warning"></p>
+      <p id="book-rename-status" class="form-status" role="status"></p>
+      <div class="dialog-actions">
+        <button id="book-rename-cancel" class="secondary-button" type="button">取消</button>
+        <button id="book-rename-save" class="primary-button" type="button">保存</button>
+      </div>
     </div>
   </div>
   <script src="app.js"></script>

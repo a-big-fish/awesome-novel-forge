@@ -22,11 +22,56 @@ class RemoteAccessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             policy = RemoteAccessPolicy(Path(tmp))
             policy.authorize_route("GET", "/api/pipeline/metrics")
-            policy.authorize_route("GET", "/api/pipeline/setup/readiness")
-            for method, path in [("POST", "/api/pipeline/setup/models"), ("POST", "/api/pipeline/workspaces/pick-directory"),
+            for method, path in [("GET", "/api/pipeline/setup/readiness"),
+                                 ("POST", "/api/pipeline/setup/models"), ("POST", "/api/pipeline/workspaces/pick-directory"),
                                  ("POST", "/api/pipeline/books/book-1/delivery"), ("GET", "/api/pipeline/books/book-1/publisher"),
                                  ("POST", "/api/pipeline/books/book-1/release-profiles")]:
                 with self.assertRaises(AuthorizationError): policy.authorize_route(method, path)
+
+    def test_guest_routes_block_documents_reviews_supervisors_logs_and_singular_release_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            policy = RemoteAccessPolicy(Path(tmp))
+            for method, path in [
+                ("GET", "/api/pipeline/books/book-1/documents"),
+                ("GET", "/api/pipeline/books/book-1/documents/content?path=设定/人物卡.md"),
+                ("POST", "/api/pipeline/books/book-1/documents/save"),
+                ("GET", "/api/pipeline/books/book-1/global-reviews"),
+                ("POST", "/api/pipeline/books/book-1/global-reviews"),
+                ("GET", "/api/pipeline/global-reviews/review-1"),
+                ("GET", "/api/pipeline/books/book-1/supervisors"),
+                ("POST", "/api/pipeline/books/book-1/supervisors"),
+                ("GET", "/api/pipeline/supervisors/supervisor-1"),
+                ("GET", "/api/pipeline/logs"),
+                ("GET", "/api/pipeline/books/book-1/release-profile"),
+                ("POST", "/api/pipeline/books/book-1/release-profile/generate"),
+                ("GET", "/api/pipeline/books/book-1/publisher/share"),
+                ("GET", "/api/pipeline/books/book-1/publisher/setup"),
+                ("GET", "/api/pipeline/books/book-1/locks"),
+                ("POST", "/api/pipeline/books/book-1/rename"),
+                ("POST", "/api/pipeline/setup/actions"),
+            ]:
+                with self.assertRaises(AuthorizationError):
+                    policy.authorize_route(method, path)
+
+    def test_guest_routes_block_settings_and_market_but_keep_metrics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            policy = RemoteAccessPolicy(Path(tmp))
+            policy.authorize_route("GET", "/api/pipeline/metrics")
+            for method, path in [
+                ("GET", "/api/pipeline/settings"),
+                ("POST", "/api/pipeline/settings/publisher"),
+                ("GET", "/api/pipeline/market/workbench?kind=market"),
+                ("GET", "/api/pipeline/market/jobs/1"),
+                ("GET", "/api/pipeline/market/resources?workers=2&mode=http"),
+                ("POST", "/api/pipeline/market/jobs"),
+                ("POST", "/api/pipeline/market/jobs/1/cancel"),
+                ("POST", "/api/pipeline/market/generate"),
+                ("GET", "/api/pipeline/market/legacy-state"),
+                ("GET", "/api/pipeline/market/reports"),
+                ("GET", "/api/pipeline/market/reference"),
+            ]:
+                with self.assertRaises(AuthorizationError):
+                    policy.authorize_route(method, path)
 
 
 if __name__ == "__main__":

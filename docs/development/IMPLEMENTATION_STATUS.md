@@ -189,3 +189,96 @@ python -m pipeline.server
 - **启动页模块边界**：增加三个卡片：调查“未安装（独立后置）”、写作“核心模块，可用时提示不依赖调查/发布器”、发布“按书可选，默认仅写作，环境未就绪不影响写作”。就绪判定拆开：写作只要求 Python/Node/Codex/模型/固定技能；发布器 Python、8770、Chrome、登录仅归发布。
 - **未做到**：没有独立调查模块可安装；没有完整插件注册/卸载系统；没有“禁用写作模块后直接对任意外部稿件发布”的独立发布产品。不会把这些写成已完成。
 - **验证**：新增/调整独立 Gate、真实十章本地 facts 兼容、发布开关默认/后端拒绝/启用后不可撤回、启动页模块卡片相关测试；整套定向 **110 项通过**，`node --check web/pipeline_v4/app.js` 通过。未启动真实模型/平台动作。
+
+### 2026-12-25 本地 MVP 缺口补齐（版本化编辑、返修、双轨审稿、监督续写、发布工作台融合、观测）
+
+本轮按 [LOCAL_MVP_GAP_PLAN.md](LOCAL_MVP_GAP_PLAN.md) 实现本地缺口；不改变 2026-12-22 真实平台验收事实，不启用公网/远程，不修改 `market/` 或 `vendor/`。
+
+| 模块 | 实现位置 | 证据 |
+|---|---|---|
+| 版本化设定/大纲/人物卡 | `pipeline/documents.py`、迁移 `013_document_versions.sql` | 20 项单测：初始版本、保存/恢复不可变版本、历史、diff、`expected_sha256` 冲突、路径/符号链接/NTFS junction/大小拒绝、影响提示、bundle 摘要、运行后捕获变化、书锁保护、相同内容不新增版本、命令结果不重复存正文 |
+| 书级锁 | `pipeline/book_locks.py`、迁移 `014_review_control.sql` | 11 项单测：同书互斥、不同书并行、过期回收、心跳、owner 校验、幂等释放 |
+| 已批准批次返修 | `pipeline/writing.py` `request_revision`、`review`、`continue_next` | 写作 28 项单测（含返修、旧审阅失效、锁冲突、执行早失败/最终更新失败释放锁、输出摘要缺失 fail-closed、返修 supersede 防覆盖、监督有界续批）；返修批准后原批次 `superseded_by_run_id`，发布资料门槛排除 |
+| 全局审稿 | `pipeline/global_review.py`、`pipeline/schemas/global_review.schema.json` | 17 项单测：只读整书审稿、问题清单校验、锁冲突、取消、不同书并行、问题转局部返修、执行时锁归属校验/过期重取、start 失败不留下无锁 queued run |
+| 监督自动续写 | `pipeline/supervisor.py` | 20 项单测：预算、暂停/恢复/取消、退避、连续失败停止、不自动批准、同书单 active 会话、两步幂等重试对账；服务端后台 tick 只排队并提交执行 |
+| 发布工作台融合 | `pipeline/publisher_setup.py`、`pipeline/environment.py`、`pipeline/publishing.py` | 发布器安装/运行 + 环境共 57 项单测 + 7 项发布桥接单测：状态机、安全下载、单实例、停止前 PID 身份校验、自定义端口健康检查、失败清理 junction、当前书隔离 workspace、共享契约脱敏 |
+| 环境并行任务 | `pipeline/environment.py` | 不同资源组并行、同资源冲突、每任务独立进度/取消/日志；57 项发布器/环境单测 |
+| 结构化日志/性能 | `pipeline/observability.py`、迁移 `015_observability.sql`、`pipeline/metrics.py`、`pipeline/server.py` | 观测/服务端/指标/远程共 51 项单测；HTTP/写作/Gate/提案/发布资料/发布器/环境/全局审稿/监督/文档保存检测点；`GET /logs` 过滤、`/metrics` 新聚合；camelCase/Bearer/赋值式脱敏；性能表保留上限/过期清理；setup jobs 快照加锁 |
+| 服务端/UI 接入 | `pipeline/server.py`、`web/pipeline_v4/` | 新增文档、返修、全局审稿、监督、发布器安装/共享、日志路由；新 UI 视图与并行进度条；`node --check` 通过；隔离临时库 + 无头 Chrome 烟雾覆盖 7 个视图（含文档保存），无 JS 错误 |
+
+**验证命令与结果：**
+
+```powershell
+python -m unittest tests.test_pipeline_skills tests.test_pipeline_codex_adapter tests.test_pipeline_runtime tests.test_pipeline_store tests.test_pipeline_publisher_gateway tests.test_pipeline_proposals tests.test_pipeline_release_profiles tests.test_pipeline_writing tests.test_pipeline_gates tests.test_pipeline_publisher_facts tests.test_pipeline_publishing tests.test_pipeline_author_verify tests.test_pipeline_workspaces tests.test_pipeline_environment tests.test_pipeline_console tests.test_pipeline_market_context tests.test_pipeline_metrics tests.test_pipeline_workspace_integrity tests.test_pipeline_remote_access tests.test_pipeline_server tests.test_pipeline_server_p1 tests.test_pipeline_server_p2 tests.test_pipeline_server_publishing tests.test_pipeline_documents tests.test_pipeline_book_locks tests.test_pipeline_observability tests.test_pipeline_publisher_setup tests.test_pipeline_global_review tests.test_pipeline_supervisor tests.test_pipeline_local_integration tests.test_pipeline_performance_smoke -q
+# Ran 302 tests in 167.699s — OK
+
+node --check web/pipeline_v4/app.js
+# exit 0
+```
+
+**边界与未完成：**
+
+- 真实平台端到端复验未做：新 UI 的创建/计划/批次/作者端核验仍需作者本人登录后复验；本轮未触发真实平台写动作，也未启动真实 Codex 生成。
+- 发布器下载/安装/启动按钮已用假实现与隔离测试覆盖，未在缺依赖的干净机器上真实下载安装。
+- 公网/远程 8651、Cloudflare、OS 级沙箱、审批 agent 按后置 PRD 保持未启用；完整插件化、独立调查模块仍后置；旧市场工作台已原生融合到新 UI。
+- 旧发布器原生工作台保留共存；两套 UI 共用同一后端与持久幂等，不各建一份书。
+- 本机 8650 已重启加载新代码；生产 `db/pipeline.db` 从 schema 12 迁移到 15，再迁移到 16（备份 `.local-tools/pipeline-before-20261225.db`、`.local-tools/pipeline-before-20261228.db`），迁移后 2 本书保留、无活动写作运行/书锁/监督会话；`/health` 返回 schema 16，首页已包含“设定与大纲”“装配发布工作台”和原生市场工作台入口。
+- 独立审查后的安全加固：拒绝 NTFS junction 逃逸；文档保存/恢复受书锁保护；全局审稿执行时校验锁归属；写作执行早失败/最终更新失败释放锁；输出摘要缺失时审阅 fail-closed；返修 supersede 防覆盖；发布器停止前校验 PID 身份；监督两步幂等对账与同书单 active 会话；远程 guest 不再能读 `setup/readiness` 或 `/locks`；日志脱敏覆盖 camelCase/Bearer/赋值式；性能表保留上限与过期清理。
+
+### 2026-12-25 文档与冗余审计
+
+- 新增文档总入口 [docs/README.md](../README.md)、当前架构 [ARCHITECTURE.md](ARCHITECTURE.md)、运行手册 [RUNBOOK.md](RUNBOOK.md)、测试说明 [TESTING.md](TESTING.md)、本地 API 索引 [API_REFERENCE.md](API_REFERENCE.md)。
+- 更新过期口径：`AGENTS.md` 的十章硬上限说明、`ARCHITECTURE.md` 的旧 M0 状态提示、审阅双轨/二次审阅/发布工作台 PRD 的“未实现”状态、`PUBLIC_ACCESS_SECURITY.md` 的性能面板状态、`WBS_MVP.md` 的迭代索引、`MANUAL_RETEST_CHECKLIST.md` 的新模块复测项。
+- 文档相对链接检查：0 个失效链接。
+- 冗余审计：未发现需要删除的重复源码；重复内容集中在不可改的 `vendor/oh-story-personal-dev/` 固定技能快照（保留）；历史截图/演示资料保留为验收证据；仅清理本轮临时 UI 烟雾脚本/临时库/截图（`.local-tools/ui_smoke*.py`、`.local-tools/ui-smoke*`）。
+- Handoff 复核：已在 [HANDOFF_2026-12-25.md](HANDOFF_2026-12-25.md) 第 10 节逐项对照；本地可开发缺口已覆盖；旧市场完整 UI 已于 2026-12-28 原生融合；公网/远程、真实平台 E2E、干净机器安装等仍未覆盖并明确标注。
+
+### 2026-12-28 发布工作台装配开关与原生市场工作台
+
+- **发布工作台装配开关**：新增 `app_settings` 表与 `pipeline/settings.py`；`publisher_enabled` 默认 false。启动准备页新增滑动开关“装配发布工作台”：关闭时一键启动只处理写作环境，跳过发布器/Chrome/作者端登录；打开后一键启动按顺序检查发布器仓库 → Python 环境 → 发布器服务（需先选当前书）→ 专用 Chrome → 作者端登录。打开时若已选当前书会立即启动发布器；关闭时若存在进行中的平台任务会拒绝停止。
+- **作者端环境检查**：新增“检查作者端环境”按钮，只检查登录状态，不自动登录/处理验证码；一键启动在发布工作台已装配且已选当前书时也会检查作者端登录。
+- **原生市场工作台**：新增 `pipeline/market_workbench.py`、迁移 `016_market_workbench.sql` 的 `market_jobs` 表；新 UI 市场页改为原生“市场风向/平台雷达”双标签，支持报告浏览、Markdown、生成记录、生成任务、进度/阶段/事件、取消、资源检查、profile/采集模式/并行数/分析档位。新 UI 不再调用 8642 旧服务；旧 runner 只读复用，不修改 `market/`/`worker/`。
+- **性能**：readiness 组件检查增加短 TTL 缓存（Node/Codex/技能/发布器环境 30s、发布器仓库 5s、平台探测 1s），setup 动作完成后失效缓存；避免每次打开页面都重复跑 15s 发布器依赖导入检查。
+- **测试**：新增 `tests/test_pipeline_market_workbench.py`、`tests/test_pipeline_settings.py` 及服务端/远程路由测试；全量新流水线定向 **351 项通过**；`node --check web/pipeline_v4/app.js` 通过；隔离临时库 + 无头 Chrome 烟雾覆盖装配开关、一键启动跳过/提示、原生市场双标签、发布页未装配提示，无 JS 错误。
+- **未做**：真实平台端到端复验、干净机器真实下载/安装、公网/远程/审批 agent、完整插件化、独立调查模块仍后置；旧 8642 入口保留但新 UI 不依赖。
+- **生产状态**：8650 已重启加载新代码，schema 16；`publisher_enabled=false`（默认未装配），发布器未运行；原生市场工作台读取到 4 份市场风向报告、5 份平台雷达报告。
+
+### 2026-12-28 启动准备双栏与 AI 最终回复
+
+- **启动准备双栏**：环境卡片改为“已完成环境 / 未完成环境”两栏。已完成环境默认只显示前 2 项，其余折叠，可“展开其余 N 项 / 收起其余项”；未完成环境默认全部展开。发布工作台未装配时只展示核心写作环境，并在左栏显示“发布工作台未装配”说明；装配后展示发布器/平台环境。
+- **AI 最终回复**：新增 `GET /api/pipeline/writing-runs/{id}/final-message`，只返回 `{run_id, available, message}`；创作页新增“AI 恢复”按钮和运行历史行内“AI 最终回复”按钮，打开专用对话框，正文只显示 AI 最终返回消息（不显示运行 ID、时间、路径、tokens 或错误元数据）；无消息时显示“该运行没有可恢复的 AI 最终回复。”。
+- **测试**：新增 final-message 路由测试；全量新流水线定向 **355 项通过**；`node --check` 通过；隔离临时库 + 无头 Chrome 烟雾验证已完成默认 2 项/展开/收起、未完成全部展开、AI 对话框消息精确匹配且不含运行 ID，无 JS 错误。
+- **生产状态**：8650 已再次重启加载双栏与 AI 对话框；`/writing-runs/{id}/final-message` 对已批准运行返回 `available=true`，首页包含 `setup-done-column` 与 `ai-final-dialog`。
+
+### 2026-12-28 交互细化：控制侧开关、吸顶跳转、审稿双栏、市场合并、导航红点、终止确认
+
+- **发布工作台滑钮改为纯控制侧**：点击滑钮只保存 `publisher_enabled` 并更新本地 UI，不再触发 readiness/settings 检查、不启动发布器、不跟踪环境任务；检查/启动后置到“一键启动缺失环境”或“检查作者端环境”。
+- **开书建议吸顶跳转**：确认后的开书建议页顶部新增吸顶操作条，提供“进入创作并启动开书规划 / 先进入创作页”；若该书已有该简报的规划运行，顶部和底部都隐藏启动按钮，只保留“先进入创作页”和“不要重复启动”提示。
+- **审稿双栏**：审稿页改为左侧审查项列表 + 右侧整体卡片；未选中时右栏只显示“请点击左侧具体审查项，以查看写手的最终总结”；选中后显示写手最终总结（只读，来自已有 final-message）和原审稿工作台。左侧列表始终可见并高亮当前项。
+- **移除顶部“AI 恢复”按钮**：保留运行历史行内“AI 最终回复”按钮和 AI 最终回复对话框；修正“恢复/回复”错别字。
+- **发布资料间距**：统一 `#release-workbench`、`#release-form-panel`、面板/操作行/表单字段间距，并自查其他页面。
+- **市场入口合并**：移除“市场风向/平台雷达”两个标签页；市场页只保留一个入口、一个合并报告列表（带类型徽标）和一个“报告类型”参数选择；生成/进度/取消/日志/资源检查仍支持两类报告。
+- **导航红点**：启动准备、市场风向、创作、审稿、发布资料导航项在对应模块有活动任务时显示红点；每 1.5s 更新。
+- **终止任务二次确认**：底部模拟终端“终止任务”先弹出“确认终止任务”对话框，确认后才调用取消接口；取消/失败时恢复按钮。
+- **写手最终总结提示词调查（未改提示词）**：固定技能 `story-long-write/SKILL.md` 已有“面向作者的汇报”，`flow-drafting.md`、`flow-outline.md`、`flow-revision.md` 有“向作者汇报”；`pipeline/writing.py` 要求最终回复为 JSON 结果信封，`task_envelope.schema.json` 强制 `summary` 非空（1–4000 字）。因此写手提示词已有总结要求，本轮未新增/修改提示词；审稿右栏只展示已有 final message。
+- **状态机文档**：新增 [STATE_MACHINE.md](STATE_MACHINE.md)，用 Mermaid 表述主流程、写作运行、发布资料、全局审稿、监督续写、市场任务、书级锁、发布器操作。
+- **README 主流程图**：README 顶部加入一张竖向 `flowchart TD` 主流程（创作 + 发布），并链接到完整状态机文档。
+- **验证**：`node --check web/pipeline_v4/app.js` 通过；隔离临时库 + 无头 Chrome 烟雾验证滑钮只发 settings 请求、吸顶按钮/重复启动保护、审稿双栏占位与最终总结、无“AI 恢复”、导航红点、终止确认、市场合并 9 份报告/9 个类型徽标、发布间距 16/14px，无 JS 错误。后端全量 355 项测试保持通过（本轮仅改 UI/文档）。
+
+### 2026-12-29 交互修复与拆书/全文适配设计
+
+- **吸顶条颜色**：开书建议吸顶操作条改为浅绿底 `#e7f0e8` + 深松绿边框 `#2f5d50`，与米色页面明显区分。
+- **二次修改原文**：`review-bundle` 在当前 `正文/` 缺少目标章时回退到该运行快照（优先 `after-writing:<run_id>`，否则运行前最近快照），并给 `drafting`/`revision` 都生成前后 diff。生产 `run-750744…`（第10章）当前正文缺失，已从快照返回 `正文/第010章_钱买的是名字.md`（`from_snapshot=true`，2833 字）。
+- **继续创作入口**：当最新运行是 cancelled/failed/interrupted/blocked/check_failed，但存在更早的已批准正文/返修批次且无活动运行时，创作页显示“继续生成第 N+1..N+3 章”，基于最近已批准批次继续；不重启失败任务。监督自动续写面板改为默认折叠的 `<details>`，降低页面复杂度。
+- **无思路/无书名建书**：书名可留空，后端用文件夹名作为工作书名；开书建议的作者想法可留空，提示词使用“作者尚未提供任何创作想法或书名”的占位说明，仍要求输出完整 schema；不改变输出契约。
+- **设计草案**：新增 [DECONSTRUCTION_AND_FULLTEXT_ADAPTATION_PLAN.md](DECONSTRUCTION_AND_FULLTEXT_ADAPTATION_PLAN.md)，覆盖拆书/导入（`story-import`/`story-long-analyze`、TomatoNovelDownloader 手动导入、长任务保活/预算/续跑）、设定修改后的 `needs_review` 一轮复核、发布资料改名/主题变更后的全文适配。**仅为设计，未改状态机/未实现拆书长任务。**
+- **验证**：全量新流水线定向 **361 项通过**；`node --check` 通过；隔离临时库 + 无头 Chrome 烟雾验证吸顶条颜色、取消后继续按钮、监督面板折叠、无“AI 恢复”、无书名/无想法占位、审稿快照回退原文，无 JS 错误。
+- **生产状态**：8650 已重启加载新代码；`run-750744…` 的 review-bundle 已返回快照中的第10章原文。
+
+### 2026-12-30 书名/文件夹重命名
+
+- **后端**：新增 `pipeline/book_admin.py` 的 `BookAdminService.rename` 与 `POST /api/pipeline/books/{id}/rename`。书名随时可改（只改本地 `books.title`，不改 `platform_title`）；文件夹重命名仅在未创建平台作品、无活动/待审写作任务、无书锁、无活动全局审稿/监督会话、无活动发布器操作、目标目录不存在且名称合法时允许。
+- **路径同步**：移动目录后更新 `books.directory`、`release_profiles.file_path`、`publisher_operations.request_json/result_json/prepared_job` 中旧目录路径；数据库更新失败时回滚目录移动；写 `book.renamed` 事件；命令幂等。
+- **UI**：书桌卡片改为可键盘打开的 `<article>`，新增“编辑”按钮与“编辑书名 / 重命名文件夹”对话框；平台作品已建或目录缺失时禁用文件夹输入并提示；保存后刷新书桌/当前书详情。
+- **验证**：全量新流水线定向 **384 项通过**；`node --check` 通过；隔离临时库 + 无头 Chrome 烟雾验证书名+文件夹重命名、卡片刷新、`release_profiles.file_path` 同步、平台作品仅改书名、无 JS 错误。
+- **生产状态**：8650 已重启加载重命名接口与 UI；schema 16；未自动重命名任何现有书（`test1` 仍保持原名，等待作者在书桌点“编辑”）。

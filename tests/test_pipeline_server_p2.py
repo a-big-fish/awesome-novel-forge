@@ -97,8 +97,64 @@ class PipelineP2ApiTests(unittest.TestCase):
         self.assertEqual(current["status"], "awaiting_review", current)
         self.assertEqual(len(self.adapter.calls), 1)
         self.assertEqual(self.gate.calls, [run["id"]])
+        self.assertIn(
+            "writing.gate.evaluate",
+            {row["name"] for row in self.server.perf.summary()},
+        )
+        self.assertTrue(self.server.logger.tail(event="writing.gate.finished")["items"])
         detail = self.get(f"/api/pipeline/books/{book['id']}")
         self.assertEqual(detail["writing_runs"][0]["id"], run["id"])
+
+    def _create_run(self):
+        book, proposal = self.prepare_confirmed()
+        status, run = self.post(f"/api/pipeline/books/{book['id']}/writing-runs",
+                                {"proposal_id":proposal["id"], "mode":"drafting", "target_chapters":[1,2,3]}, "p2-final-run")
+        self.assertEqual(status, 201, run)
+        return run
+
+    def _set_last_message_path(self, run_id, path):
+        with self.store.transaction() as db:
+            db.execute("UPDATE writing_runs SET last_message_path=? WHERE id=?", (path, run_id))
+
+    def test_final_message_returns_exact_file_text_with_only_contract_fields(self):
+        run = self._create_run()
+        message_path = Path(self.tmp.name) / "last.json"
+        message_path.write_text('{"outcome":"checkpoint","summary":"完成"}', encoding="utf-8")
+        self._set_last_message_path(run["id"], str(message_path))
+        value = self.get(f"/api/pipeline/writing-runs/{run['id']}/final-message")
+        self.assertEqual(set(value), {"run_id", "available", "message"})
+        self.assertEqual(value["run_id"], run["id"])
+        self.assertTrue(value["available"])
+        self.assertEqual(value["message"], '{"outcome":"checkpoint","summary":"完成"}')
+
+    def test_final_message_missing_file_or_path_is_unavailable(self):
+        run = self._create_run()
+        self._set_last_message_path(run["id"], str(Path(self.tmp.name) / "no-such-last.json"))
+        value = self.get(f"/api/pipeline/writing-runs/{run['id']}/final-message")
+        self.assertEqual(set(value), {"run_id", "available", "message"})
+        self.assertFalse(value["available"])
+        self.assertEqual(value["message"], "")
+        self._set_last_message_path(run["id"], None)
+        value = self.get(f"/api/pipeline/writing-runs/{run['id']}/final-message")
+        self.assertFalse(value["available"])
+        self.assertEqual(value["message"], "")
+
+    def test_final_message_caps_text_at_200000_characters(self):
+        run = self._create_run()
+        message_path = Path(self.tmp.name) / "long-last.json"
+        message_path.write_text("a" * 200_001, encoding="utf-8")
+        self._set_last_message_path(run["id"], str(message_path))
+        value = self.get(f"/api/pipeline/writing-runs/{run['id']}/final-message")
+        self.assertTrue(value["available"])
+        self.assertEqual(len(value["message"]), 200_000)
+        self.assertEqual(value["message"], "a" * 200_000)
+
+    def test_final_message_unknown_run_is_404(self):
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(
+                self.base + "/api/pipeline/writing-runs/no-such-run/final-message", timeout=10
+            )
+        self.assertEqual(caught.exception.code, 404)
 
     def test_over_scope_or_unconfirmed_run_is_rejected(self):
         book, proposal = self.prepare_confirmed()

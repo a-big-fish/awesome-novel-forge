@@ -5,14 +5,17 @@ import unittest
 import os
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from pipeline.codex_adapter import CodexRunOutcome
 from pipeline.authorizations import ContinueAuthorizationService
+from pipeline.book_locks import BookLockService
+from pipeline.documents import DocumentService
 from pipeline.errors import ConflictError, ValidationError
 from pipeline.proposals import FakeProposalGenerator, ProposalService
 from pipeline.skills_pin import load_project_snapshot
-from pipeline.store import PipelineStore
+from pipeline.store import PipelineStore, now
 from pipeline.writing import WritingRunService
 
 
@@ -145,6 +148,89 @@ class WritingRunServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(ConflictError, "只有 queued"):
             self.service.execute(run["id"])
         self.assertEqual(len(self.adapter.requests), 1)
+
+    def test_execute_early_failure_marks_run_failed_and_releases_lock(self):
+        run = self.submit(request_id="early-failure")
+        original = self.service.build_package
+        self.service.build_package = lambda *args, **kwargs: (_ for _ in ()).throw(
+            RuntimeError("模拟任务包构建失败")
+        )
+        try:
+            with self.assertRaisesRegex(RuntimeError, "模拟任务包构建失败"):
+                self.service.execute(run["id"])
+        finally:
+            self.service.build_package = original
+        record = self.service.get(run["id"])
+        self.assertEqual(record["status"], "failed")
+        self.assertIn("模拟任务包构建失败", record["error"])
+        self.assertIsNotNone(record["finished_at"])
+        self.assertIsNone(BookLockService(self.store).get_active(self.book["id"]))
+
+    def test_execute_book_lookup_failure_marks_failed_and_releases_lock(self):
+        run = self.submit(request_id="book-lookup-failure")
+        original = self.store.get_book
+        self.store.get_book = lambda *args, **kwargs: (_ for _ in ()).throw(
+            RuntimeError("模拟书查询失败")
+        )
+        try:
+            with self.assertRaisesRegex(RuntimeError, "模拟书查询失败"):
+                self.service.execute(run["id"])
+        finally:
+            self.store.get_book = original
+        record = self.service.get(run["id"])
+        self.assertEqual(record["status"], "failed")
+        self.assertIn("模拟书查询失败", record["error"])
+        self.assertIsNotNone(record["finished_at"])
+        self.assertIsNone(BookLockService(self.store).get_active(self.book["id"]))
+
+    def test_execute_adapter_exception_marks_failed_and_releases_lock(self):
+        run = self.submit(request_id="adapter-exception")
+
+        class RaisingAdapter:
+            def run(self, request, *, cancel_event=None):
+                raise RuntimeError("模拟执行器崩溃")
+
+        self.service.adapter = RaisingAdapter()
+        with self.assertRaisesRegex(RuntimeError, "模拟执行器崩溃"):
+            self.service.execute(run["id"])
+        record = self.service.get(run["id"])
+        self.assertEqual(record["status"], "failed")
+        self.assertIn("模拟执行器崩溃", record["error"])
+        self.assertIsNotNone(record["finished_at"])
+        self.assertIsNone(BookLockService(self.store).get_active(self.book["id"]))
+
+    def test_execute_final_update_failure_marks_failed_and_releases_lock(self):
+        run = self.submit(request_id="final-update-failure")
+        original = self.store.transaction
+
+        class FailingConnection:
+            def __init__(self, connection):
+                self._connection = connection
+
+            def execute(self, sql, *args, **kwargs):
+                if sql.lstrip().startswith("UPDATE writing_runs SET status=?,session_id=?"):
+                    raise RuntimeError("模拟最终状态写入失败")
+                return self._connection.execute(sql, *args, **kwargs)
+
+            def __getattr__(self, name):
+                return getattr(self._connection, name)
+
+        @contextmanager
+        def failing_transaction(*, immediate=False):
+            with original(immediate=immediate) as db:
+                yield FailingConnection(db)
+
+        self.store.transaction = failing_transaction
+        try:
+            with self.assertRaisesRegex(RuntimeError, "模拟最终状态写入失败"):
+                self.service.execute(run["id"])
+        finally:
+            self.store.transaction = original
+        record = self.service.get(run["id"])
+        self.assertEqual(record["status"], "failed")
+        self.assertIn("模拟最终状态写入失败", record["error"])
+        self.assertIsNotNone(record["finished_at"])
+        self.assertIsNone(BookLockService(self.store).get_active(self.book["id"]))
 
     def test_author_reply_creates_linked_followup_and_resumes_explicit_session(self):
         self.adapter.envelope = '{"outcome":"needs_author","summary":"确认规划","questions":[{"id":"confirm","text":"确认？"}],"requested_transition":"none"}'
@@ -315,6 +401,190 @@ class WritingRunServiceTests(unittest.TestCase):
         self.assertFalse(worker.is_alive())
         self.assertEqual(results[0]["status"], "cancelled")
         self.assertEqual(results[0]["exit_state"], "cancelled")
+
+    def test_approved_batch_can_be_revised_and_parent_is_superseded_after_approval(self):
+        parent = self.submit(request_id="approved-for-revision")
+        self._ready_for_review(parent["id"], [1, 2, 3])
+        self.service.review(parent["id"], request_id="approve-parent", decision="approved")
+        revision = self.service.request_revision(
+            parent["id"], instructions="第2章冲突更具体，保留第1、3章", request_id="revise-approved"
+        )
+        self.assertEqual(revision["mode"], "revision")
+        self.assertEqual(revision["status"], "queued")
+        self.assertEqual(revision["parent_run_id"], parent["id"])
+        self.assertEqual(revision["target_chapters"], [1, 2, 3])
+        self.assertIn("第2章冲突更具体", revision["input"]["revision_instructions"])
+        self.assertEqual(self.service.get(parent["id"])["status"], "approved")
+        replay = self.service.request_revision(
+            parent["id"], instructions="第2章冲突更具体，保留第1、3章", request_id="revise-approved"
+        )
+        self.assertEqual(replay["id"], revision["id"])
+        self.service.execute(revision["id"])
+        self._ready_for_review(revision["id"], [1, 2, 3])
+        with self.assertRaisesRegex(ValidationError, "返修批次"):
+            self.service.review(
+                revision["id"], request_id="revision-no-next", decision="approved", next_chapters=[4, 5, 6]
+            )
+        approved = self.service.review(revision["id"], request_id="approve-revision", decision="approved")
+        self.assertEqual(approved["status"], "approved")
+        self.assertEqual(self.service.get(parent["id"])["superseded_by_run_id"], revision["id"])
+
+    def test_revision_requires_approved_batch_and_rejects_active_lock(self):
+        run = self.submit(request_id="not-approved-yet")
+        with self.assertRaisesRegex(ConflictError, "已批准"):
+            self.service.request_revision(run["id"], instructions="改一下", request_id="too-early-revision")
+        self.service.cancel(run["id"])
+        approved = self.submit(request_id="approved-lock-test")
+        self._ready_for_review(approved["id"], [1, 2, 3])
+        self.service.review(approved["id"], request_id="approve-lock-test", decision="approved")
+        lock = BookLockService(self.store).acquire(self.book["id"], "global-review-test", "global_review")
+        try:
+            with self.assertRaisesRegex(ConflictError, "活动锁"):
+                self.service.request_revision(approved["id"], instructions="改一下", request_id="locked-revision")
+        finally:
+            BookLockService(self.store).release(lock["id"], owner_id="global-review-test")
+
+    def test_document_change_after_run_invalidates_review(self):
+        (self.book_dir / "设定").mkdir()
+        (self.book_dir / "设定" / "人物卡.md").write_text("# 人物卡\n- 姓名：乔宁\n", encoding="utf-8")
+        run = self.submit(mode="planning", chapters=(), request_id="plan-doc-binding")
+        self.service.execute(run["id"])
+        self._ready_for_review(run["id"], [])
+        DocumentService(self.store).save(
+            self.book["id"], "设定/人物卡.md", "# 人物卡\n- 姓名：乔宁\n- 目标：重新入局\n",
+            request_id="edit-after-run", expected_sha256=DocumentService(self.store).get_document(
+                self.book["id"], "设定/人物卡.md"
+            )["sha256"],
+        )
+        with self.assertRaisesRegex(ConflictError, "旧审阅失效"):
+            self.service.review(run["id"], request_id="stale-review", decision="approved")
+
+    def test_executed_run_without_output_digest_cannot_be_reviewed(self):
+        run = self.submit(mode="planning", chapters=(), request_id="plan-missing-output-digest")
+        original = self.service.documents.capture_changes
+        self.service.documents.capture_changes = lambda *args, **kwargs: (_ for _ in ()).throw(
+            RuntimeError("模拟捕获失败")
+        )
+        try:
+            executed = self.service.execute(run["id"])
+        finally:
+            self.service.documents.capture_changes = original
+        self.assertEqual(executed["status"], "awaiting_gate")
+        self.assertIsNone(executed["output_document_bundle_digest"])
+        self.assertIsNotNone(executed["started_at"])
+        self._ready_for_review(run["id"], [])
+        with self.assertRaisesRegex(ConflictError, "缺少本轮输出文档摘要"):
+            self.service.review(run["id"], request_id="review-missing-output-digest", decision="approved")
+
+    def test_review_child_lock_released_when_bundle_digest_fails(self):
+        run = self.submit(request_id="review-child-lock-submit")
+        self._ready_for_review(run["id"], [1, 2, 3])
+        auth = ContinueAuthorizationService(self.store).grant(
+            book_id=self.book["id"], granted_by="author", delegate="dev-agent", request_id="grant-child-lock"
+        )
+        original = self.service.documents.bundle_digest
+        self.service.documents.bundle_digest = lambda *args, **kwargs: (_ for _ in ()).throw(
+            RuntimeError("模拟摘要失败")
+        )
+        try:
+            with self.assertRaisesRegex(RuntimeError, "模拟摘要失败"):
+                self.service.review(
+                    run["id"], request_id="review-child-lock", decision="approved",
+                    authority="delegated", authorization_id=auth["id"], next_chapters=[4, 5, 6],
+                )
+        finally:
+            self.service.documents.bundle_digest = original
+        self.assertIsNone(BookLockService(self.store).get_active(self.book["id"]))
+
+    def test_review_child_lock_released_when_approval_transaction_fails(self):
+        run = self.submit(request_id="review-child-tx-submit")
+        self._ready_for_review(run["id"], [1, 2, 3])
+        auth = ContinueAuthorizationService(self.store).grant(
+            book_id=self.book["id"], granted_by="author", delegate="dev-agent", request_id="grant-child-tx"
+        )
+        original = self.store.transaction
+
+        class FailingConnection:
+            def __init__(self, connection):
+                self._connection = connection
+
+            def execute(self, sql, *args, **kwargs):
+                if sql.lstrip().startswith("UPDATE writing_runs SET status='approved'"):
+                    raise RuntimeError("模拟审阅写入失败")
+                return self._connection.execute(sql, *args, **kwargs)
+
+            def __getattr__(self, name):
+                return getattr(self._connection, name)
+
+        @contextmanager
+        def failing_transaction(*, immediate=False):
+            with original(immediate=immediate) as db:
+                yield FailingConnection(db)
+
+        self.store.transaction = failing_transaction
+        try:
+            with self.assertRaisesRegex(RuntimeError, "模拟审阅写入失败"):
+                self.service.review(
+                    run["id"], request_id="review-child-tx", decision="approved",
+                    authority="delegated", authorization_id=auth["id"], next_chapters=[4, 5, 6],
+                )
+        finally:
+            self.store.transaction = original
+        self.assertIsNone(BookLockService(self.store).get_active(self.book["id"]))
+
+    def test_superseded_batch_cannot_be_revised_again(self):
+        parent = self.submit(request_id="supersede-parent")
+        self._ready_for_review(parent["id"], [1, 2, 3])
+        self.service.review(parent["id"], request_id="approve-supersede-parent", decision="approved")
+        revision = self.service.request_revision(
+            parent["id"], instructions="第一次返修", request_id="revise-first"
+        )
+        self.service.execute(revision["id"])
+        self._ready_for_review(revision["id"], [1, 2, 3])
+        self.service.review(revision["id"], request_id="approve-first-revision", decision="approved")
+        self.assertEqual(self.service.get(parent["id"])["superseded_by_run_id"], revision["id"])
+        with self.assertRaisesRegex(ConflictError, "已被返修批次替代"):
+            self.service.request_revision(
+                parent["id"], instructions="第二次返修", request_id="revise-second"
+            )
+
+    def test_second_revision_cannot_overwrite_superseded_parent(self):
+        parent = self.submit(request_id="supersede-guard-parent")
+        self._ready_for_review(parent["id"], [1, 2, 3])
+        self.service.review(parent["id"], request_id="approve-guard-parent", decision="approved")
+        first = self.service.request_revision(
+            parent["id"], instructions="第一次返修", request_id="guard-revise-first"
+        )
+        self.service.execute(first["id"])
+        self._ready_for_review(first["id"], [1, 2, 3])
+        self.service.review(first["id"], request_id="approve-guard-first", decision="approved")
+        second_id = "run-second-revision"
+        artifact = self.store.create_artifact_version(
+            self.book["id"], "test_batch", {"run_id": second_id, "target": [1, 2, 3]}
+        )
+        with self.store.transaction() as db:
+            db.execute(
+                "INSERT INTO writing_runs(id,book_id,proposal_id,mode,target_chapters_json,status,"
+                "parent_run_id,created_at,artifact_version_id) VALUES(?,?,?,?,?,?,?,?,?)",
+                (second_id, self.book["id"], self.proposal["id"], "revision", "[1,2,3]",
+                 "awaiting_review", parent["id"], now(), artifact["id"]),
+            )
+        with self.assertRaisesRegex(ConflictError, "已被其他返修替代"):
+            self.service.review(second_id, request_id="approve-second-revision", decision="approved")
+        self.assertEqual(self.service.get(parent["id"])["superseded_by_run_id"], first["id"])
+        self.assertEqual(self.service.get(second_id)["status"], "awaiting_review")
+
+    def test_continue_next_can_be_bounded_to_one_chapter_for_supervisor(self):
+        parent = self.submit(request_id="continue-bounded-parent")
+        self._ready_for_review(parent["id"], [1, 2, 3])
+        self.service.review(parent["id"], request_id="approve-bounded-parent", decision="approved")
+        child = self.service.continue_next(
+            parent["id"], request_id="continue-one", max_chapters=1, max_total_chapters=1
+        )
+        self.assertEqual(child["target_chapters"], [4])
+        auth = ContinueAuthorizationService(self.store).get(child["authorization_id"])
+        self.assertEqual(auth["max_total_chapters"], 1)
+        self.assertEqual(auth["max_batch_chapters"], 1)
 
 
 if __name__ == "__main__":

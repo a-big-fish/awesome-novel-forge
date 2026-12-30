@@ -122,7 +122,8 @@ class ReleaseProfileService:
         book = self.store.get_book(book_id)
         with self.store.transaction() as db:
             rows = [dict(r) for r in db.execute(
-                "SELECT target_chapters_json FROM writing_runs WHERE book_id=? AND status='approved' AND artifact_version_id IS NOT NULL",
+                "SELECT target_chapters_json FROM writing_runs WHERE book_id=? AND status='approved' "
+                "AND artifact_version_id IS NOT NULL AND superseded_by_run_id IS NULL",
                 (book_id,),
             )]
         approved = sorted({int(n) for row in rows for n in json.loads(row["target_chapters_json"])})
@@ -248,6 +249,13 @@ class ReleaseProfileService:
         existing = self.existing(book_id)
         if existing is not None and existing["status"] in {"draft", "confirmed"}:
             return existing
+        with self.store.transaction() as db:
+            active = db.execute(
+                "SELECT id,status FROM writing_runs WHERE book_id=? AND status IN ('queued','running') LIMIT 1",
+                (book_id,),
+            ).fetchone()
+        if active is not None:
+            raise ConflictError("本书有写作/返修任务正在进行或排队；请等待完成并审阅后再生成发布资料")
         threshold = self._threshold_status(book_id)
         if not threshold["due"]:
             if not threshold.get("first_ten"):

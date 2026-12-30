@@ -15,6 +15,11 @@ from .store import PipelineStore, canonical_json, new_id, now, payload_digest
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "book_proposal.schema.json"
 _QUESTION_ID = re.compile(r"^[a-z][a-z0-9_]{1,47}$")
+EMPTY_IDEA_PLACEHOLDER = (
+    "（作者尚未提供任何创作想法或书名；请基于可选现状参考/通用长篇市场，"
+    "提出可讨论的方向，不要假装作者已决定。）"
+)
+EMPTY_IDEA_SUMMARY = "（作者尚未提供创作想法）"
 _TOP_KEYS = {
     "schema_version", "idea_summary", "directions", "title_candidates", "protagonist",
     "core_conflict", "world_rules", "opening_hook", "style", "content_boundaries",
@@ -129,7 +134,7 @@ class FakeProposalGenerator:
         return validate_proposal_draft(
             {
                 "schema_version": 1,
-                "idea_summary": idea[:2000],
+                "idea_summary": idea[:2000] or EMPTY_IDEA_SUMMARY,
                 "directions": [
                     {
                         "name": "测试方向：身份反差与主动选择",
@@ -204,7 +209,7 @@ class CodexProposalGenerator:
             "问题 id 用小写英文/数字/下划线。style 要具体回答风格、视角、节奏、章末钩子与行文注意。",
             "",
             "## 作者原始想法",
-            idea,
+            idea.strip() if idea and idea.strip() else EMPTY_IDEA_PLACEHOLDER,
         ]
         if previous_draft is not None:
             lines += [
@@ -235,8 +240,7 @@ class CodexProposalGenerator:
                  previous_draft: dict[str, Any] | None = None, instruction: str | None = None,
                  market_reference: dict[str, Any] | None = None,
                  field_edits: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-        if not isinstance(idea, str) or not idea.strip():
-            raise ValidationError("作者想法不能为空")
+        idea = idea.strip() if isinstance(idea, str) else ""
         safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", request_id)[:80] or "proposal"
         run_dir = self.artifact_root / safe_id
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -251,7 +255,7 @@ class CodexProposalGenerator:
         environment["CODEX_HOME"] = str(codex_home)
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
         request = CodexRunRequest(
-            prompt=self.build_prompt(idea.strip(), answers, previous_draft=previous_draft, instruction=instruction,
+            prompt=self.build_prompt(idea, answers, previous_draft=previous_draft, instruction=instruction,
                                      market_reference=market_reference, field_edits=field_edits),
             cwd=cwd,
             last_message_path=run_dir / "proposal.last.json",
@@ -310,8 +314,6 @@ class ProposalService:
                  market_intel_ref: dict[str, Any] | None = None) -> dict[str, Any]:
         self.store.get_book(book_id)
         idea = (idea or "").strip()
-        if not idea:
-            raise ValidationError("请先写下创作想法（哪怕只是一两句话）")
         command_payload = {"book_id": book_id, "idea": idea, "market_reference_sha256":
                            market_intel_ref.get("sha256") if market_intel_ref else None}
         cached = self.store.run_command(request_id, "proposal.generate", command_payload)

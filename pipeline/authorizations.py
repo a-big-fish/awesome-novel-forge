@@ -37,6 +37,8 @@ class ContinueAuthorizationService:
             raise ValidationError("每批上限只允许 1–3 章")
         if start_chapter < 1 or max_total_chapters < max_batch_chapters:
             raise ValidationError("授权范围无效")
+        if max_total_chapters > 1000:
+            raise ValidationError("授权累计上限不得超过 1000 章（防误用预算，不是创作上限）")
         default_conditions = {
             "gate_passed": True,
             "unresolved_hard_issues": False,

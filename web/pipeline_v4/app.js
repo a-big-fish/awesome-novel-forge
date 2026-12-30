@@ -1,9 +1,17 @@
 (() => {
   "use strict";
-  const state = { health: null, overview: null, capabilities: null, session: "", activeBookId: "", bookDetail: null, publisherInfo: null, setup: null, busy: false, marketInfo: undefined, marketReports: null, marketReportId: "", marketGenerating: false, errorCatalog: [], modelsFetchedOnce: false, reviewRunId: "", reviewBundle: null, reviewShowAll: false };
+  const state = { health: null, overview: null, capabilities: null, session: "", activeBookId: "", bookDetail: null, publisherInfo: null, setup: null, settings: null, settingsBusy: false, settingsEpoch: 0, setupBusy: false, setupStatusEpoch: 0, setupDoneExpanded: false, busy: false, marketInfo: undefined, errorCatalog: [], modelsFetchedOnce: false, reviewRunId: "", reviewBundle: null, reviewShowAll: false, publisherStopNote: "", setupJobs: new Map(), setupJobOrder: [], setupJobPolls: new Set(), setupJobCallbacks: new Map(), setupJobWaiters: new Map() };
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
-  const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议", market: "市场风向", writing: "创作", review: "审稿", release: "发布资料", system: "系统诊断" };
+  const titles = { setup: "启动准备", desk: "书桌", proposal: "开书建议", market: "市场风向", documents: "设定与大纲", writing: "创作", review: "审稿", release: "发布资料", system: "系统诊断" };
+  const docState = { bookId: "", list: null, path: "", doc: null, history: [], saved: null, impact: null, diff: null };
+  const supervisorState = { bookId: "", sessions: [], loading: false, timer: null, message: "", messageKind: "" };
+  const globalReviewState = { bookId: "", reviews: [], loading: false, timer: null, message: "", messageKind: "" };
+  const reviewFinalState = { runId: "", loading: false, message: "", error: "" };
+  const publisherSetupState = { bookId: "", installer: null, runtime: null, running: false, share: null, error: "" };
+  const logState = { items: [], truncated: false };
+  const marketState = { kind: "market", reports: { market: [], platform: [] }, jobs: { market: [], platform: [] }, profiles: [], resources: null, selectedReportId: "", reportSignature: "", loading: false, pendingReload: false, timer: null, starting: false, cancelling: false, resourceKey: "" };
+  const renameState = { bookId: "", folder: "", busy: false, seq: 0 };
   let pendingQuote = null;
   let reviewQuotes = [];
   let reviewUndoStack = [];
@@ -19,6 +27,13 @@
   function escapeHtml(text) {
     return String(text).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
   }
+
+  function publisherEnabled() {
+    const fromSettings = state.settings?.publisher_enabled;
+    if (typeof fromSettings === "boolean") return fromSettings;
+    return state.setup?.publisher_enabled === true;
+  }
+
   function mdInline(text) {
     return escapeHtml(text).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/\*([^*]+)\*/g, "<em>$1</em>");
   }
@@ -137,7 +152,7 @@
   async function runExclusive(button, task) {
     if (state.busy) return;
     state.busy = true;
-    const controls = $$("main button");
+    const controls = $$("main button").filter((control) => !control.closest(".setup-jobs"));
     const previous = controls.map((control) => control.disabled);
     controls.forEach((control) => { if (control.isConnected) control.disabled = true; });
     if (button) button.setAttribute("aria-busy", "true");
@@ -199,6 +214,25 @@
     if (dialogResolve) { const done = dialogResolve; dialogResolve = null; done(); }
   }
 
+  function openAiFinalDialog(message) {
+    const body = $("#ai-final-message");
+    if (!body) return;
+    const text = message == null ? "" : String(message);
+    body.textContent = text.trim() ? text : "该运行没有可恢复的 AI 最终回复。";
+    $("#ai-final-dialog").hidden = false;
+    $("#ai-final-close").focus();
+  }
+
+  function closeAiFinalDialog() {
+    const dialog = $("#ai-final-dialog");
+    if (dialog) dialog.hidden = true;
+  }
+
+  async function showAiFinalMessage(runId) {
+    const data = await api(`/writing-runs/${runId}/final-message`);
+    openAiFinalDialog(data && data.message);
+  }
+
   function showDecisionDialog(message, { title, primaryLabel, onPrimary, secondaryLabel, onSecondary }) {
     return new Promise((resolve) => {
       if (dialogResolve) dialogResolve();
@@ -215,7 +249,7 @@
     });
   }
 
-  const BOOK_VIEWS = ["proposal", "writing", "review", "release"];
+  const BOOK_VIEWS = ["proposal", "documents", "writing", "review", "release"];
   let applyingRoute = false;
   function renderBookPicker() {
     const picker = $("#top-book-picker"), books = state.overview?.books || [];
@@ -236,15 +270,53 @@
     $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === name));
     $$(".view").forEach((panel) => panel.classList.toggle("active", panel.dataset.panel === name));
     $("#page-title").textContent = titles[name] || "笔阵";
-    if (name === "setup") refreshSetup();
-    if (name === "writing") renderWriting();
-    if (name === "release") { renderRelease(); refreshPublisherOverview(); }
-    if (name === "system") loadMetrics();
-    if (name === "review") renderReview();
-    if (name === "market") loadMarketReports();
+    if (name === "setup") refreshSetup({ silent: true });
+    if (name === "documents") ensureDocumentsLoaded();
+    if (name === "writing") { renderWriting(); loadSupervisors(); }
+    if (name === "release") {
+      renderRelease();
+      if (publisherEnabled()) { refreshPublisherOverview(); refreshPublisherSetup(); }
+    }
+    if (name === "system") { loadMetrics(); loadLogs(); }
+    if (name === "review") { renderReview(); loadGlobalReviews(); }
+    if (name !== "review") clearTimeout(globalReviewState.timer);
+    if (name !== "writing") clearTimeout(supervisorState.timer);
+    if (name === "market") {
+      loadMarketWorkbench();
+      if (marketState.kind === "platform") loadMarketResources();
+    } else {
+      clearTimeout(marketState.timer);
+      marketState.timer = null;
+    }
     renderBookPicker();
     if (state.activeBookId) $("#back-to-desk").textContent = name === "review" ? "← 返回审稿列表" : "← 返回书桌";
     if (pushHistory && !applyingRoute && location.hash !== routeForView(name)) history.pushState(null, "", routeForView(name));
+    updateNavActivity();
+  }
+
+  const NAV_ACTIVITY_TERMINAL = new Set(["SUCCEEDED", "FAILED", "CANCELLED", "STOPPED", "DONE"]);
+
+  function navActivityFlags() {
+    const setupActive = [...state.setupJobs.values()].some((job) => ["queued", "running"].includes(job.state));
+    const runs = state.bookDetail?.writing_runs || [];
+    const writingActive = runs.some((run) => ["queued", "running", "awaiting_gate"].includes(run.status)) ||
+      (supervisorState.sessions || []).some((session) => session.status === "active");
+    const reviewActive = (globalReviewState.reviews || []).some((review) => ["queued", "running"].includes(review.status));
+    const operations = state.publisherInfo?.operations || [];
+    const releaseActive = operations.some((operation) => !NAV_ACTIVITY_TERMINAL.has(String(operation.state || "").toUpperCase()));
+    return { setup: setupActive, writing: writingActive, review: reviewActive, release: releaseActive, market: anyActiveMarketJob() };
+  }
+
+  function updateNavActivity() {
+    const flags = navActivityFlags();
+    $$(".nav-item").forEach((button) => {
+      const dot = button.querySelector(".nav-activity-dot");
+      if (!dot) return;
+      const active = Boolean(flags[button.dataset.view]);
+      dot.hidden = !active;
+      if (active) dot.title = "有任务正在进行";
+      else dot.removeAttribute("title");
+    });
   }
 
   function metricTable(headers, rows) {
@@ -273,9 +345,107 @@
       panel.append(node("h4", "", "发布器桥接操作（最近 100 次，只统计终态）"));
       panel.append(metricTable(["操作", "次数", "失败", "平均秒"],
         data.publisher_operations.map((r) => [r.operation, r.count, r.failed, r.avg_seconds])));
+      const performance = Array.isArray(data.performance) ? data.performance : [];
+      panel.append(node("h4", "", "持久性能检测点（最近 500 条，重启不清零）"));
+      if (performance.length) {
+        panel.append(metricTable(["检测点", "次数", "平均 ms", "P95 ms", "最大 ms"],
+          performance.map((r) => [r.name, r.count, r.avg_ms, r.p95_ms, r.max_ms])));
+      } else {
+        panel.append(node("p", "hint", "暂无持久性能检测点。"));
+      }
+      const setupRows = Array.isArray(data.setup) ? data.setup : [];
+      panel.append(node("h4", "", "环境任务（本次进程内，按动作/状态聚合）"));
+      if (setupRows.length) {
+        panel.append(metricTable(["动作", "状态", "次数", "平均秒"],
+          setupRows.map((r) => [r.action, r.state, r.count, r.avg_seconds])));
+      } else {
+        panel.append(node("p", "hint", "暂无环境任务。"));
+      }
+      const globalReviews = data.global_reviews || {};
+      panel.append(node("h4", "", "全局审稿（最近 200 次）"));
+      panel.append(metricTable(["指标", "值"], [
+        ["总次数", globalReviews.total ?? 0],
+        ["状态分布", Object.entries(globalReviews.statuses || {}).map(([k, v]) => `${k}=${v}`).join(" ") || "—"],
+        ["平均秒", globalReviews.avg_seconds ?? "—"],
+      ]));
+      const supervisor = data.supervisor || {};
+      panel.append(node("h4", "", "监督自动续写（最近 200 个会话）"));
+      panel.append(metricTable(["指标", "值"], [
+        ["会话数", supervisor.total ?? 0],
+        ["状态分布", Object.entries(supervisor.statuses || {}).map(([k, v]) => `${k}=${v}`).join(" ") || "—"],
+        ["已排队批数", supervisor.batches_started ?? 0],
+        ["已排队章数", supervisor.chapters_started ?? 0],
+      ]));
       panel.append(node("p", "hint", data.first_output_latency.note));
     } catch (error) {
       panel.textContent = `指标读取失败：${error.message}`;
+    }
+  }
+
+  function logFieldIsSensitive(key) {
+    return /(api[-_]?key|token|secret|authorization|cookie|password)/i.test(String(key));
+  }
+
+  function logFieldValue(value) {
+    if (value === null || value === undefined) return "—";
+    if (typeof value === "object") {
+      try { return JSON.stringify(value); } catch (_) { return String(value); }
+    }
+    return String(value);
+  }
+
+  function renderLogs() {
+    const list = $("#log-list");
+    if (!list) return;
+    list.replaceChildren();
+    const items = [...(logState.items || [])].reverse();
+    if (!items.length) {
+      list.append(node("p", "hint", "暂无匹配的结构化日志。"));
+      return;
+    }
+    const standard = ["id", "ts", "level", "event", "request_id", "book_id", "run_id"];
+    items.forEach((item) => {
+      const row = node("div", "log-row");
+      const head = node("div", "log-head");
+      const level = String(item.level || "INFO").toUpperCase();
+      head.append(node("span", `log-level log-level-${level.toLowerCase()}`, level));
+      head.append(node("strong", "log-event", String(item.event || "—")));
+      head.append(node("span", "log-ts", String(item.ts || "—")));
+      row.append(head);
+      const refs = [];
+      if (item.request_id) refs.push(`request_id=${item.request_id}`);
+      if (item.book_id) refs.push(`book_id=${item.book_id}`);
+      if (item.run_id) refs.push(`run_id=${item.run_id}`);
+      if (refs.length) row.append(node("p", "log-refs", refs.join(" · ")));
+      const fields = Object.entries(item).filter(([key]) => !standard.includes(key) && !logFieldIsSensitive(key));
+      if (fields.length) {
+        const text = fields.map(([key, value]) => {
+          const rendered = logFieldValue(value).replace(/\s+/g, " ");
+          return `${key}=${rendered.length > 180 ? `${rendered.slice(0, 180)}…` : rendered}`;
+        }).join(" · ");
+        row.append(node("p", "log-fields", text));
+      }
+      list.append(row);
+    });
+  }
+
+  async function loadLogs() {
+    const status = $("#log-status");
+    if (!status) return;
+    const level = $("#log-level")?.value || "";
+    const event = $("#log-event")?.value.trim() || "";
+    const params = new URLSearchParams({ limit: "200" });
+    if (level) params.set("level", level);
+    if (event) params.set("event", event);
+    status.textContent = "读取中…";
+    try {
+      const data = await api(`/logs?${params.toString()}`);
+      logState.items = Array.isArray(data.items) ? data.items : [];
+      logState.truncated = Boolean(data.truncated);
+      renderLogs();
+      status.textContent = `已读取 ${logState.items.length} 条${logState.truncated ? "（匹配更多，仅显示最近 200 条）" : ""} · ${new Date().toLocaleTimeString()}`;
+    } catch (error) {
+      status.textContent = `日志读取失败：${error.message}`;
     }
   }
 
@@ -317,16 +487,36 @@
       empty.hidden = true;
     }
     const makeCard = (book) => {
-      const card = node("button", `book-card${book.id === state.activeBookId ? " selected" : ""}`);
-      card.type = "button";
+      const card = node("article", `book-card${book.id === state.activeBookId ? " selected" : ""}`);
+      card.setAttribute("role", "button");
+      card.tabIndex = 0;
       card.append(node("p", "eyebrow", book.platform_target === "fanqie-long" ? "番茄长篇 · 完本模式" : book.platform_target));
       card.append(node("h4", "", book.title));
       card.append(node("p", "", book.directory));
       const footer = node("footer");
       const delivery = book.status === "directory_missing" ? "目录已删除" : book.platform_book_id ? "平台作品已建" : book.publish_enabled ? "可进入发布" : "仅写作 · 不发布";
-      footer.append(node("span", "", `${delivery} · ${book.status}`), node("span", "", "打开开书建议 →"));
+      const actions = node("span", "book-card-actions");
+      const edit = node("button", "ghost-button book-card-edit", "编辑");
+      edit.type = "button";
+      edit.setAttribute("aria-label", "编辑书名或重命名文件夹");
+      edit.addEventListener("click", (event) => {
+        event.stopPropagation();
+        openBookRenameDialog(book);
+      });
+      actions.append(node("span", "book-card-open", "打开开书建议 →"), edit);
+      footer.append(node("span", "book-card-meta", `${delivery} · ${book.status}`), actions);
       card.append(footer);
-      card.addEventListener("click", () => openBook(book.id));
+      card.addEventListener("click", (event) => {
+        if (event.target.closest?.("button")) return;
+        openBook(book.id);
+      });
+      card.addEventListener("keydown", (event) => {
+        if (event.target !== card) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          openBook(book.id);
+        }
+      });
       return card;
     };
     production.forEach((book) => grid.append(makeCard(book)));
@@ -363,6 +553,101 @@
     renderOverview();
   }
 
+  function folderBasename(directory) {
+    const clean = String(directory || "").replace(/[\\/]+$/, "");
+    return clean.split(/[\\/]/).pop() || "";
+  }
+
+  function openBookRenameDialog(book) {
+    const dialog = $("#book-rename-dialog");
+    if (!dialog || !book) return;
+    renameState.seq += 1;
+    renameState.bookId = book.id;
+    renameState.folder = folderBasename(book.directory);
+    renameState.busy = false;
+    const titleInput = $("#book-rename-title-input");
+    const folderInput = $("#book-rename-folder-input");
+    const warning = $("#book-rename-warning");
+    const status = $("#book-rename-status");
+    const save = $("#book-rename-save");
+    $("#book-rename-current").textContent = `当前目录：${book.directory || "（未记录）"}`;
+    titleInput.value = book.title || "";
+    folderInput.value = renameState.folder;
+    const locked = Boolean(book.platform_book_id) || book.status === "directory_missing";
+    folderInput.disabled = locked;
+    warning.textContent = book.platform_book_id
+      ? "平台作品已创建，只能修改书名，不能重命名文件夹。"
+      : book.status === "directory_missing"
+        ? "书目录缺失，只能修改书名，不能重命名文件夹。"
+        : "文件夹重命名仅在未创建平台作品、无活动任务/书锁/发布器操作时允许；保存时后端会再次校验。";
+    warning.className = `book-rename-warning${locked ? " locked" : ""}`;
+    status.textContent = "";
+    status.className = "form-status";
+    save.disabled = false;
+    save.removeAttribute("aria-busy");
+    dialog.hidden = false;
+    titleInput.focus();
+    titleInput.select();
+  }
+
+  function closeBookRenameDialog() {
+    const dialog = $("#book-rename-dialog");
+    if (!dialog) return;
+    renameState.seq += 1;
+    renameState.bookId = "";
+    renameState.folder = "";
+    renameState.busy = false;
+    dialog.hidden = true;
+    const save = $("#book-rename-save");
+    if (save) {
+      save.disabled = false;
+      save.removeAttribute("aria-busy");
+    }
+  }
+
+  async function saveBookRename() {
+    if (renameState.busy || !renameState.bookId) return;
+    const titleInput = $("#book-rename-title-input");
+    const folderInput = $("#book-rename-folder-input");
+    const status = $("#book-rename-status");
+    const save = $("#book-rename-save");
+    const title = titleInput.value.trim();
+    if (!title) {
+      status.textContent = "书名不能为空。";
+      status.className = "form-status error";
+      titleInput.focus();
+      return;
+    }
+    const folder = folderInput.value.trim();
+    const body = { title };
+    if (!folderInput.disabled && folder !== renameState.folder) body.folder_name = folder;
+    const bookId = renameState.bookId;
+    const seq = renameState.seq;
+    renameState.busy = true;
+    save.disabled = true;
+    save.setAttribute("aria-busy", "true");
+    status.textContent = "正在保存…";
+    status.className = "form-status";
+    try {
+      await api(`/books/${bookId}/rename`, { method: "POST", body });
+    } catch (error) {
+      if (seq !== renameState.seq) return;
+      renameState.busy = false;
+      save.disabled = false;
+      save.removeAttribute("aria-busy");
+      status.textContent = `保存失败：${error.message}`;
+      status.className = "form-status error";
+      return;
+    }
+    if (seq === renameState.seq) closeBookRenameDialog();
+    try {
+      await refreshOverview();
+      if (state.activeBookId === bookId) await refreshDetail();
+    } catch (error) {
+      void showAppDialog(`已保存，但刷新书桌失败：${error.message}`, "刷新失败");
+    }
+  }
+
   async function openBook(bookId, targetView = "proposal") {
     showProposalError("");
     try {
@@ -371,9 +656,18 @@
         handleWorkspaceIntegrity(detail);
         return;
       }
+      const previousBookId = state.activeBookId;
       state.bookDetail = detail;
       state.activeBookId = bookId;
       state.publisherInfo = null;
+      if (previousBookId !== bookId) {
+        resetDocumentState();
+        resetSupervisorState();
+        resetGlobalReviewState();
+        resetPublisherSetupState();
+        state.reviewRunId = "";
+        state.reviewBundle = null;
+      }
       $("#back-to-desk").hidden = false;
       renderOverview();
       renderProposal();
@@ -606,22 +900,60 @@
     return box;
   }
 
+  function planningRunsForProposal(proposal) {
+    const runs = state.bookDetail?.writing_runs || [];
+    return runs.filter((run) => run.mode === "planning" && run.proposal_id === proposal.id);
+  }
+
+  function planningActionState(proposal) {
+    const runs = planningRunsForProposal(proposal);
+    const active = runs.some((run) => ["queued", "running"].includes(run.status));
+    return {
+      started: runs.length > 0,
+      active,
+      note: active
+        ? "开书规划已启动，请到创作页查看或继续；不要重复启动。"
+        : "开书规划已生成，请到创作页查看或继续；不要重复启动。",
+    };
+  }
+
+  function buildPlanningActions(proposal) {
+    const actions = node("div", "action-row");
+    if (!planningActionState(proposal).started) {
+      addAction(actions, "进入创作并启动开书规划", "primary-button", async () => {
+        const run = await api(`/books/${state.activeBookId}/writing-runs`, {
+          method: "POST", body: { proposal_id: proposal.id, mode: "planning", target_chapters: [] },
+        });
+        await refreshDetail();
+        showView("writing");
+        await executeAndWait(run.id);
+      });
+    }
+    addAction(actions, "先进入创作页", "secondary-button", async () => { showView("writing"); });
+    return actions;
+  }
+
   function renderConfirmedNext(proposal) {
     const box = node("section", "draft-section next-step-panel");
     box.append(node("h4", "", "下一步：进入创作"));
     box.append(node("p", "hint", "开书简报已确认。可以直接启动开书规划（真实 Codex，只生成设定/大纲/前 10 章细纲，不写正文），也可以先进入创作页查看当前状态。"));
-    const actions = node("div", "action-row");
-    addAction(actions, "进入创作并启动开书规划", "primary-button", async () => {
-      const run = await api(`/books/${state.activeBookId}/writing-runs`, {
-        method: "POST", body: { proposal_id: proposal.id, mode: "planning", target_chapters: [] },
-      });
-      await refreshDetail();
-      showView("writing");
-      await executeAndWait(run.id);
-    });
-    addAction(actions, "先进入创作页", "secondary-button", async () => { showView("writing"); });
-    box.append(actions);
+    const info = planningActionState(proposal);
+    if (info.started) box.append(node("p", "hint", info.note));
+    box.append(buildPlanningActions(proposal));
     return box;
+  }
+
+  function renderProposalSticky(proposal) {
+    const bar = $("#proposal-sticky-actions");
+    if (!bar) return;
+    bar.replaceChildren();
+    if (!proposal || proposal.status !== "confirmed") { bar.hidden = true; return; }
+    bar.hidden = false;
+    const info = planningActionState(proposal);
+    const text = node("div", "proposal-sticky-text");
+    text.append(node("strong", "", "开书简报已确认"));
+    text.append(node("span", "hint", info.started ? info.note : "下一步：进入创作页并启动开书规划。"));
+    bar.append(text, buildPlanningActions(proposal));
   }
 
   async function loadMarketReference() {
@@ -633,55 +965,414 @@
     renderMarketReference();
   }
 
-  async function loadMarketReports() {
-    const list = $("#market-report-list");
-    if (!list) return;
-    try {
-      if (!state.marketReports) state.marketReports = (await api("/market/reports")).reports || [];
-      if (!state.marketReportId && state.marketReports.length) state.marketReportId = state.marketReports[0].id;
-      list.replaceChildren();
-      if (!state.marketReports.length) list.append(node("p", "hint", "暂无已落盘的市场报告。"));
-      state.marketReports.forEach((report) => {
-        const button = node("button", `market-report-item ${report.id === state.marketReportId ? "on" : ""}`,
-          `${report.kind} · ${report.period || "报告期未知"} · ${report.title}`);
-        button.type = "button";
-        button.addEventListener("click", () => { state.marketReportId = report.id; loadMarketReports(); });
-        list.append(button);
-      });
-      const report = state.marketReports.find((item) => item.id === state.marketReportId);
-      const body = $("#market-report-body");
-      body.replaceChildren();
-      if (!report) body.append(node("p", "hint", "请选择一份报告。"));
-      else {
-        body.append(node("h3", "", report.title));
-        body.append(node("p", "muted", `${report.kind} · ${report.period || "报告期未知"} · ${Math.round(report.size / 1024)} KB · SHA-256 ${report.sha256.slice(0, 16)}…`));
-        const markdown = node("div", "md-view market-report-content"); markdown.innerHTML = markdownToHtml(report.content); body.append(markdown);
-      }
-    } catch (error) { list.textContent = `市场报告读取失败：${error.message}`; }
+  const marketJobStatusNames = { queued: "排队中", running: "执行中", cancelling: "正在取消", done: "已完成", failed: "失败", cancelled: "已取消" };
+  const marketBoardStatusNames = { queued: "排队中", running: "采集中", done: "已完成", failed: "失败", cancelled: "已取消" };
+  const marketPhaseNames = { queued: "排队", collect: "采集", analyze: "分析", done: "完成", failed: "失败", cancelled: "已取消" };
+  const MARKET_BOARDS = [["male-read", "男频阅读榜"], ["male-new", "男频新书榜"], ["female-read", "女频阅读榜"], ["female-new", "女频新书榜"]];
+
+  function isActiveMarketJob(job) {
+    return Boolean(job) && ["queued", "running", "cancelling"].includes(job.status);
   }
 
-  async function generateMarketReport() {
-    if (state.marketGenerating) return;
-    const button = $("#market-generate"), status = $("#market-job-status");
-    state.marketGenerating = true; button.disabled = true;
+  function marketReportTime(report) {
+    const modified = Date.parse(report.modified_at || "");
+    if (!Number.isNaN(modified)) return modified;
+    const dated = Date.parse(report.date || "");
+    return Number.isNaN(dated) ? 0 : dated;
+  }
+
+  function allMarketReports() {
+    const reports = [];
+    ["market", "platform"].forEach((kind) => {
+      (marketState.reports[kind] || []).forEach((report) => {
+        reports.push({ ...report, kind: report.kind || kind });
+      });
+    });
+    reports.sort((a, b) => marketReportTime(b) - marketReportTime(a));
+    return reports;
+  }
+
+  function currentMarketJobs() { return marketState.jobs[marketState.kind] || []; }
+
+  function anyActiveMarketJob() {
+    return ["market", "platform"].some((kind) => (marketState.jobs[kind] || []).some(isActiveMarketJob));
+  }
+
+  function activeMarketJobAny() {
+    for (const kind of ["market", "platform"]) {
+      const job = (marketState.jobs[kind] || []).find(isActiveMarketJob);
+      if (job) return job;
+    }
+    return null;
+  }
+
+  function ensureMarketSelection() {
+    const reports = allMarketReports();
+    if (!marketState.selectedReportId || !reports.some((report) => report.id === marketState.selectedReportId)) {
+      marketState.selectedReportId = reports.length ? reports[0].id : "";
+    }
+  }
+
+  function marketSize(bytes) {
+    const size = Number(bytes) || 0;
+    if (size >= 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+    if (size >= 1024) return `${Math.round(size / 1024)} KB`;
+    return `${size} B`;
+  }
+
+  function marketElapsed(job) {
+    const start = Date.parse(job.started_at || job.created_at || "");
+    if (Number.isNaN(start)) return "—";
+    const finish = Date.parse(job.finished_at || "");
+    const seconds = Math.max(0, Math.round(((Number.isNaN(finish) ? Date.now() : finish) - start) / 1000));
+    if (seconds < 60) return `${seconds} 秒`;
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return `${minutes} 分 ${seconds % 60} 秒`;
+    return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`;
+  }
+
+  async function fetchMarketKind(kind) {
+    const data = await api(`/market/workbench?kind=${kind}`);
+    marketState.reports[kind] = (Array.isArray(data.reports) ? data.reports : []).map((report) => ({ ...report, kind: report.kind || kind }));
+    marketState.jobs[kind] = Array.isArray(data.jobs) ? data.jobs : [];
+    if (Array.isArray(data.profiles) && data.profiles.length) marketState.profiles = data.profiles;
+    return data;
+  }
+
+  function scheduleMarketPoll() {
+    clearTimeout(marketState.timer);
+    marketState.timer = null;
+    if (document.querySelector(".view.active")?.dataset.panel !== "market") return;
+    if (!anyActiveMarketJob()) return;
+    marketState.timer = setTimeout(() => {
+      if (marketState.loading) { scheduleMarketPoll(); return; }
+      void loadMarketWorkbench({ silent: true });
+    }, 2000);
+  }
+
+  async function loadMarketWorkbench({ silent = false } = {}) {
+    const list = $("#market-report-list");
+    if (!list) return;
+    if (marketState.loading) { marketState.pendingReload = true; return; }
+    marketState.loading = true;
+    const kind = marketState.kind;
+    if (!silent) {
+      list.textContent = "正在读取报告…";
+      marketState.reportSignature = "";
+    }
     try {
-      const result = await api("/market/generate", { method: "POST", body: {} });
-      const jobId = result.job_id;
-      status.textContent = `旧市场任务 #${jobId} 已开始…`;
-      for (let i = 0; i < 900; i += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-        const stateData = await api("/market/legacy-state");
-        const job = (stateData.jobs || []).find((item) => String(item.id) === String(jobId));
-        if (job) status.textContent = `旧市场任务 #${jobId} · ${job.phase || job.status}${job.activity ? " · " + job.activity : ""}`;
-        if (job && ["done", "failed", "cancelled"].includes(job.status)) {
-          if (job.status !== "done") throw new Error(job.error || `旧市场任务${job.status}`);
-          state.marketReports = null; await loadMarketReports(); status.textContent = "旧市场报告已更新"; return;
-        }
-      }
-      throw new Error("市场任务轮询超时；请回到旧市场工作台查看");
+      await fetchMarketKind(kind);
+      const other = kind === "market" ? "platform" : "market";
+      try { await fetchMarketKind(other); } catch (_) { /* 另一类读取失败时保留已有报告，稍后重试 */ }
+      if (marketState.kind !== kind) { marketState.pendingReload = true; return; }
+      ensureMarketSelection();
+      const status = $("#market-job-status");
+      if (status && /^读取失败/.test(status.textContent.trim())) { status.textContent = ""; status.className = "form-status"; }
+      renderMarketWorkbench();
+      scheduleMarketPoll();
     } catch (error) {
-      status.textContent = `生成失败：${error.message}`;
-    } finally { state.marketGenerating = false; button.disabled = false; }
+      if (marketState.kind === kind) {
+        marketState.error = error.message;
+        if (!silent) list.textContent = `市场报告读取失败：${error.message}`;
+        const status = $("#market-job-status");
+        if (status) { status.textContent = `读取失败：${error.message}`; status.className = "form-status error"; }
+        if (anyActiveMarketJob()) scheduleMarketPoll();
+      }
+    } finally {
+      marketState.loading = false;
+      if (marketState.pendingReload) {
+        marketState.pendingReload = false;
+        void loadMarketWorkbench({ silent: true });
+      }
+    }
+  }
+
+  async function loadMarketResources() {
+    const workers = Number($("#market-workers")?.value || 2);
+    const mode = $("#market-collector-mode")?.value || "http";
+    const key = `${workers}:${mode}`;
+    marketState.resourceKey = key;
+    try {
+      const data = await api(`/market/resources?workers=${workers}&mode=${mode}`);
+      if (marketState.resourceKey !== key) return;
+      marketState.resources = data;
+    } catch (error) {
+      if (marketState.resourceKey !== key) return;
+      marketState.resources = { ready: false, reasons: [`资源检查失败：${error.message}`], snapshot: {} };
+    }
+    renderMarketResources();
+    updateMarketButtons();
+  }
+
+  function marketPlatformBlocked() {
+    const workers = Number($("#market-workers")?.value || 2);
+    return workers === 4 && !(marketState.resources && marketState.resources.ready);
+  }
+
+  function onMarketResourceChange() {
+    marketState.resources = null;
+    renderMarketResources();
+    updateMarketButtons();
+    void loadMarketResources();
+  }
+
+  function updateMarketButtons() {
+    const active = anyActiveMarketJob();
+    const marketButton = $("#market-generate-market");
+    const platformButton = $("#market-generate-platform");
+    if (marketButton) marketButton.disabled = active || marketState.starting;
+    if (platformButton) platformButton.disabled = active || marketState.starting || marketPlatformBlocked();
+  }
+
+  function renderMarketProfiles() {
+    const select = $("#market-profile");
+    if (!select) return;
+    const profiles = marketState.profiles || [];
+    if (!profiles.length) return;
+    const signature = profiles.map((profile) => profile.key).join(",");
+    if (select.dataset.signature === signature) return;
+    const current = select.value;
+    select.replaceChildren();
+    profiles.forEach((profile) => {
+      const option = node("option", "", profile.name || profile.key);
+      option.value = profile.key;
+      select.append(option);
+    });
+    select.dataset.signature = signature;
+    select.value = profiles.some((profile) => profile.key === current) ? current : profiles[0].key;
+  }
+
+  function renderMarketResources() {
+    const box = $("#market-resource-status");
+    if (!box) return;
+    if (marketState.kind !== "platform") { box.hidden = true; return; }
+    box.hidden = false;
+    box.replaceChildren();
+    const resources = marketState.resources;
+    if (!resources) { box.textContent = "正在检查本机资源…"; return; }
+    const ready = Boolean(resources.ready);
+    box.append(node("strong", ready ? "资源就绪" : "资源未就绪"));
+    const reasons = Array.isArray(resources.reasons) ? resources.reasons : [];
+    if (reasons.length) box.append(node("span", "", `：${reasons.join("；")}`));
+    const snapshot = resources.snapshot || {};
+    const bits = [];
+    if (snapshot.available_gb !== undefined) bits.push(`可用内存 ${snapshot.available_gb} GB`);
+    if (snapshot.commit_headroom_gb !== undefined) bits.push(`提交余量 ${snapshot.commit_headroom_gb} GB`);
+    if (snapshot.cpu_percent !== undefined && snapshot.cpu_percent !== null) bits.push(`CPU ${snapshot.cpu_percent}%`);
+    if (snapshot.disk_free_gb !== undefined) bits.push(`工作盘剩余 ${snapshot.disk_free_gb} GB`);
+    if (bits.length) box.append(node("span", "", ` · ${bits.join(" · ")}`));
+    const workers = Number($("#market-workers")?.value || 2);
+    if (workers !== 4) box.append(node("span", "", " · 1/2 路并行不做资源门槛"));
+  }
+
+  function renderMarketBoardProgress(job) {
+    const box = node("div", "market-board-progress");
+    box.append(node("h4", "", "分榜采集进度"));
+    const progress = job.board_progress && typeof job.board_progress === "object" ? job.board_progress : {};
+    if (!MARKET_BOARDS.some(([key]) => progress[key])) {
+      box.append(node("p", "hint", "尚无分榜进度。"));
+      return box;
+    }
+    MARKET_BOARDS.forEach(([key, label]) => {
+      const entry = progress[key] || {};
+      const row = node("div", "market-board-row");
+      row.append(node("strong", "", label));
+      const parts = [marketBoardStatusNames[entry.status] || entry.status || "未开始"];
+      if (entry.categories_total) parts.push(`分类 ${entry.categories_done ?? 0}/${entry.categories_total}`);
+      if (entry.current_category) parts.push(entry.current_category);
+      parts.push(`书 ${entry.books ?? 0}`);
+      parts.push(`标题 ${entry.titles ?? 0}`);
+      if (entry.error) parts.push(`错误：${entry.error}`);
+      row.append(node("span", "", parts.join(" · ")));
+      box.append(row);
+    });
+    return box;
+  }
+
+  function renderMarketJobPanel() {
+    const panel = $("#market-job-panel");
+    if (!panel) return;
+    const job = activeMarketJobAny() || currentMarketJobs()[0] || null;
+    panel.replaceChildren();
+    panel.hidden = !job;
+    const status = $("#market-job-status");
+    if (!job) {
+      if (status && /^任务 #/.test(status.textContent.trim())) { status.textContent = ""; status.className = "form-status"; }
+      return;
+    }
+    const active = isActiveMarketJob(job);
+    if (status && (!status.textContent.trim() || /^任务 #/.test(status.textContent.trim()))) {
+      status.textContent = `任务 #${job.id} · ${marketJobStatusNames[job.status] || job.status}${active ? "（每 2 秒刷新）" : ""}`;
+      status.className = "form-status";
+    }
+    const head = node("div", "market-job-head");
+    head.append(node("strong", "", `任务 #${job.id} · ${job.kind === "platform" ? "平台雷达" : "市场风向"} · ${marketJobStatusNames[job.status] || job.status}`));
+    head.append(node("span", "muted", `阶段 ${marketPhaseNames[job.phase] || job.phase || "—"} · 已用时 ${marketElapsed(job)}`));
+    if (active) {
+      const cancel = node("button", "secondary-button", marketState.cancelling ? "正在取消…" : "取消任务");
+      cancel.type = "button";
+      cancel.disabled = marketState.cancelling;
+      cancel.addEventListener("click", () => cancelMarketJob(job.id));
+      head.append(cancel);
+    }
+    panel.append(head);
+    panel.append(node("p", "market-job-activity", job.activity || "—"));
+    if (job.error) panel.append(node("p", job.status === "failed" ? "risk" : "hint", `${job.status === "failed" ? "失败原因" : "说明"}：${job.error}`));
+    if (job.status === "done" && job.report_path) panel.append(node("p", "hint", `报告已写入：${job.report_path}`));
+    if (job.kind === "platform") panel.append(renderMarketBoardProgress(job));
+    const events = Array.isArray(job.events) ? job.events : [];
+    panel.append(node("h4", "market-job-events-title", "最近事件（最新 8 条）"));
+    if (!events.length) {
+      panel.append(node("p", "hint", "尚无任务事件。"));
+    } else {
+      const list = node("ul", "market-job-events");
+      [...events].slice(-8).reverse().forEach((event) => {
+        list.append(node("li", "", `${event.ts || ""} · ${event.text || ""}`));
+      });
+      panel.append(list);
+    }
+  }
+
+  function renderMarketReports() {
+    const list = $("#market-report-list");
+    const body = $("#market-report-body");
+    if (!list || !body) return;
+    ensureMarketSelection();
+    const reports = allMarketReports();
+    const signature = `${marketState.selectedReportId}#` + reports.map((report) => `${report.kind}:${report.id}:${report.sha256 || ""}:${report.size || 0}:${report.modified_at || ""}:${(report.log_content || "").length}`).join("|");
+    if (signature === marketState.reportSignature && list.childElementCount) return;
+    marketState.reportSignature = signature;
+    list.replaceChildren();
+    if (!reports.length) {
+      list.append(node("p", "hint", "暂无已落盘的报告。可在上方选择报告类型并生成一份；生成会调用本机 Codex CLI 与模型。"));
+      body.replaceChildren(node("p", "hint", "暂无报告。"));
+      return;
+    }
+    reports.forEach((report) => {
+      const button = node("button", `market-report-item ${report.id === marketState.selectedReportId ? "on" : ""}`);
+      button.type = "button";
+      button.append(node("strong", "market-report-title", report.title || "未命名报告"));
+      const meta = node("span", "market-report-meta");
+      meta.append(node("span", `market-report-kind ${report.kind === "platform" ? "platform" : "market"}`, report.kind === "platform" ? "平台雷达" : "市场风向"));
+      meta.append(node("span", "", `${report.date || "日期未知"} · ${marketSize(report.size)}`));
+      button.append(meta);
+      button.addEventListener("click", () => {
+        marketState.selectedReportId = report.id;
+        renderMarketReports();
+      });
+      list.append(button);
+    });
+    const report = reports.find((item) => item.id === marketState.selectedReportId);
+    body.replaceChildren();
+    if (!report) { body.append(node("p", "hint", "请选择左侧报告。")); return; }
+    body.append(node("h3", "", report.title || "未命名报告"));
+    body.append(node("p", "muted", `${report.kind === "platform" ? "平台雷达" : "市场风向"} · ${report.date || "日期未知"} · ${marketSize(report.size)} · SHA-256 ${String(report.sha256 || "").slice(0, 12)}…`));
+    const markdown = node("div", "md-view market-report-content");
+    markdown.innerHTML = markdownToHtml(report.content || "");
+    body.append(markdown);
+    const details = node("details", "market-report-log");
+    details.append(node("summary", "", "查看本报告生成记录"));
+    details.append(node("pre", "market-log-content", report.log_content || "暂无生成记录。"));
+    body.append(details);
+  }
+
+  function renderMarketWorkbench() {
+    const kind = marketState.kind;
+    const dateInput = $("#market-date");
+    if (dateInput) {
+      const now = new Date();
+      dateInput.placeholder = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    }
+    const kindSelect = $("#market-kind");
+    if (kindSelect && kindSelect.value !== kind) kindSelect.value = kind;
+    const marketControls = $("#market-controls-market");
+    const platformControls = $("#market-controls-platform");
+    if (marketControls) marketControls.hidden = kind !== "market";
+    if (platformControls) platformControls.hidden = kind !== "platform";
+    renderMarketProfiles();
+    renderMarketResources();
+    renderMarketJobPanel();
+    renderMarketReports();
+    updateMarketButtons();
+    updateNavActivity();
+  }
+
+  function setMarketKind(kind) {
+    if (marketState.kind === kind) return;
+    marketState.kind = kind;
+    marketState.resources = null;
+    clearTimeout(marketState.timer);
+    marketState.timer = null;
+    const status = $("#market-job-status");
+    if (status) { status.textContent = ""; status.className = "form-status"; }
+    renderMarketWorkbench();
+    void loadMarketWorkbench({ silent: true });
+    if (kind === "platform") void loadMarketResources();
+  }
+
+  async function generateMarketJob() {
+    if (marketState.starting) return;
+    const kind = marketState.kind;
+    const status = $("#market-job-status");
+    if (anyActiveMarketJob()) {
+      if (status) { status.textContent = "已有报告任务在运行，请等待完成或先取消，再生成新报告。"; status.className = "form-status error"; }
+      return;
+    }
+    const body = { kind };
+    if (kind === "market") {
+      const date = $("#market-date").value.trim();
+      if (date && !/^\d{4}-(0[1-9]|1[0-2])$/.test(date)) {
+        if (status) { status.textContent = "报告月份格式应为 YYYY-MM，例如 2026-02。"; status.className = "form-status error"; }
+        return;
+      }
+      if (date) body.date = date;
+    } else {
+      body.profile = $("#market-profile").value;
+      body.collector_mode = $("#market-collector-mode").value;
+      body.rank_workers = Number($("#market-workers").value);
+      body.analysis_depth = $("#market-depth").value;
+      if (!body.profile) {
+        if (status) { status.textContent = "尚未读取到平台配置，请稍后重试。"; status.className = "form-status error"; }
+        return;
+      }
+      if (body.rank_workers === 4 && marketPlatformBlocked()) {
+        if (status) { status.textContent = "当前资源不满足 4 路并行采集，请降低并行数或切换采集模式。"; status.className = "form-status error"; }
+        return;
+      }
+    }
+    marketState.starting = true;
+    updateMarketButtons();
+    if (status) { status.textContent = "正在创建报告任务…"; status.className = "form-status"; }
+    try {
+      const job = await api("/market/jobs", { method: "POST", body });
+      marketState.jobs[kind] = [job, ...(marketState.jobs[kind] || []).filter((item) => item.id !== job.id)];
+      if (status) status.textContent = `任务 #${job.id} 已创建，进度每 2 秒刷新…`;
+      renderMarketWorkbench();
+      scheduleMarketPoll();
+    } catch (error) {
+      if (status) { status.textContent = `创建任务失败：${error.message}`; status.className = "form-status error"; }
+    } finally {
+      marketState.starting = false;
+      updateMarketButtons();
+    }
+  }
+
+  async function cancelMarketJob(jobId) {
+    if (marketState.cancelling) return;
+    marketState.cancelling = true;
+    const status = $("#market-job-status");
+    try {
+      const job = await api(`/market/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST", body: {} });
+      const kind = job.kind || marketState.kind;
+      marketState.jobs[kind] = [job, ...(marketState.jobs[kind] || []).filter((item) => item.id !== job.id)];
+      if (status) { status.textContent = `任务 #${job.id} 已请求取消（${marketJobStatusNames[job.status] || job.status}）`; status.className = "form-status"; }
+      renderMarketWorkbench();
+      scheduleMarketPoll();
+    } catch (error) {
+      if (status) { status.textContent = `取消失败：${error.message}`; status.className = "form-status error"; }
+    } finally {
+      marketState.cancelling = false;
+    }
   }
 
   function renderMarketReference() {
@@ -768,6 +1459,7 @@
     if (!detail) {
       empty.hidden = false;
       workbench.hidden = true;
+      renderProposalSticky(null);
       return;
     }
     empty.hidden = true;
@@ -775,6 +1467,7 @@
     $("#proposal-book-title").textContent = detail.book.title;
     $("#proposal-book-label").textContent = `${detail.book.platform_target === "fanqie-long" ? "番茄长篇" : detail.book.platform_target} · 完本模式 · ${detail.book.directory}`;
     const proposal = detail.latest_proposal;
+    renderProposalSticky(proposal);
     $("#proposal-version").textContent = proposal ? `v${proposal.version} · ${proposal.status === "confirmed" ? "已确认" : "草稿"}` : "尚无草稿";
     $("#idea-panel").hidden = Boolean(proposal);
     $("#proposal-draft").replaceChildren();
@@ -801,10 +1494,6 @@
     const status = $("#generate-status");
     const idea = $("#idea-input").value.trim();
     showProposalError("");
-    if (!idea) {
-      setStatus(status, "请先写下一两句话的想法", "error");
-      return;
-    }
     const original = button.textContent;
     const key = requestKey();
     await runExclusive(button, async () => {
@@ -834,6 +1523,12 @@
     state.activeBookId = "";
     state.bookDetail = null;
     state.publisherInfo = null;
+    resetDocumentState();
+    resetSupervisorState();
+    resetGlobalReviewState();
+    resetPublisherSetupState();
+    state.reviewRunId = "";
+    state.reviewBundle = null;
     $("#back-to-desk").hidden = true;
     renderProposal();
     renderWriting();
@@ -852,6 +1547,13 @@
     if (run.status === "check_failed" && String(run.error || "").includes("结果信封")) return "未完成·模型未收尾";
     if (run.status === "interrupted" && /stream disconnected|stream closed|Reconnecting/i.test(String(run.error || ""))) return "已中断·模型流断开";
     return runNames[run.status] || run.status;
+  }
+  function runModeLabel(run) {
+    if (!run) return "";
+    const chapters = (run.target_chapters || []).join("、");
+    if (run.mode === "planning") return "开书规划";
+    if (run.mode === "revision") return `返修第 ${chapters} 章`;
+    return `正文第 ${chapters} 章`;
   }
   function envelopeFailureCount(latest, runs) {
     let count = 0, current = latest, guard = 0;
@@ -947,45 +1649,100 @@
     if (state.reviewRunId !== runId) {
       reviewQuotes = []; reviewUndoStack = []; reviewRedoStack = [];
       $("#review-note").innerHTML = ""; reviewCaretRange = null;
+      $("#review-revision-form").hidden = true;
+      $("#review-revision-input").value = "";
+      $("#review-revision-status").textContent = "";
     }
     state.reviewRunId = runId;
     state.reviewBundle = null;
     showView("review");
+    if (reviewFinalState.runId !== runId) void loadReviewFinalMessage(runId);
     try {
-      state.reviewBundle = await api(`/writing-runs/${runId}/review-bundle${state.reviewShowAll ? "?all=1" : ""}`);
+      const bundle = await api(`/writing-runs/${runId}/review-bundle${state.reviewShowAll ? "?all=1" : ""}`);
+      if (state.reviewRunId !== runId) return;
+      state.reviewBundle = bundle;
       renderReview();
-    } catch (error) { showWritingError(error.message); }
+    } catch (error) { if (state.reviewRunId === runId) showWritingError(error.message); }
+  }
+
+  async function loadReviewFinalMessage(runId) {
+    reviewFinalState.runId = runId;
+    reviewFinalState.loading = true;
+    reviewFinalState.message = "";
+    reviewFinalState.error = "";
+    renderReviewFinal();
+    try {
+      const data = await api(`/writing-runs/${runId}/final-message`);
+      if (reviewFinalState.runId !== runId) return;
+      const message = data && typeof data.message === "string" ? data.message : "";
+      reviewFinalState.message = message;
+      if (!message.trim()) reviewFinalState.error = "该运行没有可恢复的 AI 最终回复。";
+    } catch (_) {
+      if (reviewFinalState.runId !== runId) return;
+      reviewFinalState.error = "该运行没有可恢复的 AI 最终回复。";
+    } finally {
+      if (reviewFinalState.runId === runId) {
+        reviewFinalState.loading = false;
+        renderReviewFinal();
+      }
+    }
+  }
+
+  function renderReviewFinal() {
+    const box = $("#review-final-summary");
+    if (!box) return;
+    if (reviewFinalState.loading) { box.textContent = "正在读取写手最终总结…"; return; }
+    box.textContent = reviewFinalState.error || reviewFinalState.message || "该运行没有可恢复的 AI 最终回复。";
+  }
+
+  function renderReviewList() {
+    const list = $("#review-list");
+    if (!list) return;
+    list.replaceChildren();
+    const runs = (state.bookDetail?.writing_runs || []).filter((run) => run.status === "awaiting_review" ||
+      (run.status === "approved" && ["planning", "drafting", "revision"].includes(run.mode)));
+    if (!state.bookDetail) list.append(node("p", "hint", "请用右上角书籍下拉选择一本书，再挑选审稿批次。"));
+    else if (!runs.length) list.append(node("p", "hint", "当前书还没有待审或已通过的批次。"));
+    runs.forEach((run) => {
+      const label = runModeLabel(run);
+      const button = node("button", `review-list-item${run.id === state.reviewRunId ? " on" : ""}`, `${label} · ${runLabel(run)} · ${run.id}`);
+      button.type = "button";
+      button.addEventListener("click", () => openReviewRun(run.id));
+      list.append(button);
+    });
   }
 
   function renderReview() {
-    const empty = $("#review-empty"), workbench = $("#review-workbench");
+    const placeholder = $("#review-placeholder"), workbench = $("#review-workbench");
+    renderReviewList();
     if (!state.reviewRunId) {
-      empty.hidden = false; workbench.hidden = true;
-      const list = $("#review-list"); list.replaceChildren();
-      const runs = (state.bookDetail?.writing_runs || []).filter((run) => run.status === "awaiting_review" ||
-        (run.status === "approved" && ["planning", "drafting"].includes(run.mode)));
-      if (!state.bookDetail) list.append(node("p", "hint", "请用右上角书籍下拉选择一本书，再挑选审稿批次。"));
-      else if (!runs.length) list.append(node("p", "hint", "当前书还没有待审或已通过的批次。"));
-      runs.forEach((run) => {
-        const label = run.mode === "planning" ? "开书规划" : `正文第 ${run.target_chapters.join("、")} 章`;
-        const button = node("button", "review-list-item", `${label} · ${runLabel(run)} · ${run.id}`); button.type = "button";
-        button.addEventListener("click", () => openReviewRun(run.id)); list.append(button);
-      });
+      if (placeholder) placeholder.hidden = false;
+      if (workbench) workbench.hidden = true;
       return;
     }
-    empty.hidden = true; workbench.hidden = false;
+    if (placeholder) placeholder.hidden = true;
+    if (workbench) workbench.hidden = false;
     const bundle = state.reviewBundle;
     const files = $("#review-artifacts");
-    if (!bundle) { $("#review-heading").textContent = "正在读取规划审阅内容…"; files.replaceChildren(); return; }
+    if (!bundle) {
+      $("#review-heading").textContent = "正在读取规划审阅内容…";
+      $("#review-meta").textContent = "";
+      files.replaceChildren();
+      $("#review-revision-panel").hidden = true;
+      return;
+    }
     const planning = bundle.run.mode === "planning";
     const readonly = Boolean(bundle.run.readonly);
-    $("#review-heading").textContent = `${bundle.book.title} · ${planning ? "开书规划审阅" : `正文第 ${bundle.run.target_chapters.join("、")} 章审阅`}`;
-    $("#review-meta").textContent = `任务 ${bundle.run.id} · ${bundle.files.length} 个${planning ? "设定/大纲" : "正文"}文件 · ${bundle.show_all ? "全部" : planning ? "全部设定/大纲" : `仅第 ${bundle.run.target_chapters.join("、")} 章`}${readonly ? " · 已通过（仅供二次查看；返修功能暂未开放）" : ""}`;
+    const canRevise = readonly && ["drafting", "revision"].includes(bundle.run.mode);
+    $("#review-heading").textContent = `${bundle.book.title} · ${planning ? "开书规划审阅" : `${bundle.run.mode === "revision" ? "返修" : "正文"}第 ${bundle.run.target_chapters.join("、")} 章审阅`}`;
+    $("#review-meta").textContent = `任务 ${bundle.run.id} · ${bundle.files.length} 个${planning ? "设定/大纲" : "正文"}文件 · ${bundle.show_all ? "全部" : planning ? "全部设定/大纲" : `仅第 ${bundle.run.target_chapters.join("、")} 章`}${readonly ? (canRevise ? " · 已通过（只读查看；可在下方“二次修改”发起返修）" : " · 已通过（只读查看）") : ""}`;
     $("#review-show-all-wrap").hidden = planning;
     $("#review-show-all").checked = Boolean(bundle.show_all);
     $("#review-note").contentEditable = readonly ? "false" : "true";
     $("#review-note").hidden = readonly;
     $("#review-approve").hidden = readonly; $("#review-revise").hidden = readonly;
+    $("#review-revision-panel").hidden = !canRevise;
+    if (!canRevise) $("#review-revision-form").hidden = true;
     if (!planning) {
       const last = Math.max(...bundle.run.target_chapters);
       const next = []; for (let n = last + 1; n <= Math.min(1000, last + 3); n += 1) next.push(n);
@@ -1015,7 +1772,9 @@
       }
       files.append(details);
     });
-    if (!bundle.files.length) files.append(node("p", "hint", "书目录里还没有可显示的大纲/设定文件。"));
+    if (!bundle.files.length) files.append(node("p", "hint", planning
+      ? "书目录里还没有可显示的设定/大纲文件。"
+      : "书目录里还没有可显示的审阅文件：本批目标章节的正文尚未落盘。"));
     autoGrowReviewNote();
   }
 
@@ -1094,6 +1853,455 @@
     $("#quote-edit-text").value = token.dataset.text || ""; $("#quote-edit-dialog").hidden = false; $("#quote-edit-text").focus();
   }
 
+  function resetDocumentState() {
+    docState.bookId = ""; docState.list = null; docState.path = ""; docState.doc = null;
+    docState.history = []; docState.saved = null; docState.impact = null; docState.diff = null;
+  }
+
+  function formatBytes(size) {
+    const value = Number(size) || 0;
+    if (value < 1024) return `${value} B`;
+    if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+    return `${(value / 1048576).toFixed(1)} MB`;
+  }
+
+  function docStatus(message, kind = "") {
+    const status = $("#doc-status");
+    if (!status) return;
+    status.textContent = message || "";
+    status.className = "form-status" + (kind ? " " + kind : "");
+  }
+
+  function showDocumentsError(message) {
+    const panel = $("#documents-error");
+    if (!panel) return;
+    panel.hidden = !message;
+    panel.textContent = message || "";
+  }
+
+  function showDocConflict(message, showReload = true) {
+    const panel = $("#doc-conflict");
+    if (!panel) return;
+    panel.hidden = !message;
+    panel.replaceChildren();
+    if (!message) return;
+    panel.append(node("p", "", message));
+    if (showReload) {
+      const button = node("button", "secondary-button", "重新载入最新内容");
+      button.type = "button";
+      button.addEventListener("click", () => runExclusive(button, async () => {
+        if (docState.path) await loadDocument(docState.path);
+      }));
+      panel.append(button);
+    }
+  }
+
+  function docDirty() {
+    const doc = docState.doc, editor = $("#doc-content");
+    return Boolean(doc && editor && editor.value !== doc.content);
+  }
+
+  function updateDocDirtyBadge() {
+    const badge = $("#doc-dirty");
+    if (!badge) return;
+    const dirty = docDirty();
+    badge.textContent = dirty ? "有未保存修改" : "与已载入版本一致";
+    badge.classList.toggle("dirty", dirty);
+  }
+
+  function confirmDiscardDoc() {
+    return new Promise((resolve) => {
+      showDecisionDialog("当前文件有未保存的修改，继续会丢弃这些修改。", {
+        title: "放弃未保存的修改？", primaryLabel: "放弃修改并继续", onPrimary: () => resolve(true),
+        secondaryLabel: "留在当前文件", onSecondary: () => resolve(false),
+      });
+    });
+  }
+
+  function renderDiffTable(rows) {
+    const table = node("table", "review-diff");
+    const head = node("thead"), headRow = node("tr");
+    headRow.append(node("th", "diff-old", "修改前"), node("th", "diff-new", "修改后"));
+    head.append(headRow); table.append(head);
+    const body = node("tbody");
+    rows.forEach((row) => {
+      const tr = node("tr", row.kind || "same");
+      const left = node("td", `diff-side-old${row.left === null || row.left === undefined ? " empty" : ""}`);
+      const right = node("td", `diff-side-new${row.right === null || row.right === undefined ? " empty" : ""}`);
+      left.textContent = row.left === null || row.left === undefined ? "（此行新增）" : row.left;
+      right.textContent = row.right === null || row.right === undefined ? "（此行删除）" : row.right;
+      tr.append(left, right); body.append(tr);
+    });
+    table.append(body);
+    return table;
+  }
+
+  function renderImpactInto(container, impact, title) {
+    if (!impact) return;
+    const box = node("div", "impact-box");
+    box.append(node("h4", "", title));
+    if (impact.note) box.append(node("p", "hint", impact.note));
+    const affected = impact.affected || [];
+    const conflicts = impact.conflicts || [];
+    if (!affected.length) {
+      box.append(node("p", "hint", "未发现其他设定/大纲/正文仍引用被删除或修改的旧内容。"));
+    } else {
+      box.append(node("p", "", `可能受影响 ${affected.length} 处：`));
+      const list = node("ul", "plain-list");
+      affected.forEach((item) => list.append(node("li", "", `${item.path} · ${item.reason}${item.excerpt ? ` · 摘录：${item.excerpt}` : ""}`)));
+      box.append(list);
+    }
+    if (conflicts.length) {
+      box.append(node("p", "", `需人工核对 ${conflicts.length} 处冲突：`));
+      const list = node("ul", "plain-list");
+      conflicts.forEach((item) => {
+        const kind = item.kind === "name" ? "旧人物名" : item.kind === "chapter" ? "旧章号" : "旧文本";
+        list.append(node("li", "", `${item.path} · ${kind}：${item.value}`));
+      });
+      box.append(list);
+    }
+    container.append(box);
+  }
+
+  function renderDocumentList() {
+    const list = $("#documents-list");
+    if (!list) return;
+    list.replaceChildren();
+    const docs = docState.list || [];
+    if (!docs.length) {
+      list.append(node("p", "hint", "本书还没有设定或大纲 Markdown 文件。开书规划完成后会在这里出现；也可以刷新重试。"));
+      return;
+    }
+    const groups = new Map();
+    docs.forEach((item) => {
+      const group = item.path.split("/")[0] || "其他";
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group).push(item);
+    });
+    for (const [group, items] of groups) {
+      const box = node("div", "doc-group");
+      box.append(node("p", "eyebrow", `${group} · ${items.length} 个文件`));
+      items.forEach((item) => {
+        const button = node("button", `doc-file${item.path === docState.path ? " on" : ""}`);
+        button.type = "button";
+        button.append(node("strong", "", item.path));
+        button.append(node("span", "muted", `v${item.version} · ${formatBytes(item.size)}`));
+        button.addEventListener("click", () => runExclusive(button, () => selectDocument(item.path)));
+        box.append(button);
+      });
+      list.append(box);
+    }
+  }
+
+  function renderDocumentEditor() {
+    const empty = $("#doc-empty-editor"), editor = $("#doc-editor");
+    if (!empty || !editor) return;
+    const doc = docState.doc;
+    if (!doc) { empty.hidden = false; editor.hidden = true; return; }
+    empty.hidden = true; editor.hidden = false;
+    $("#doc-path").textContent = doc.path;
+    $("#doc-version").textContent = `v${doc.version} · ${doc.source || "—"} · SHA-256 ${String(doc.sha256 || "").slice(0, 12)}…${doc.dirty ? " · 磁盘与版本不一致" : ""}`;
+    updateDocDirtyBadge();
+  }
+
+  function renderDocumentResult() {
+    const panel = $("#doc-result");
+    if (!panel) return;
+    const saved = docState.saved;
+    panel.replaceChildren();
+    if (!saved) { panel.hidden = true; return; }
+    panel.hidden = false;
+    panel.append(node("h4", "", `已保存为 v${saved.result.version}`));
+    panel.append(node("p", "muted", `路径 ${saved.result.path} · SHA-256 ${String(saved.result.sha256 || "").slice(0, 16)}… · 新版本已写入，旧版本保留在历史中。`));
+    if (saved.diff && saved.diff.length) {
+      panel.append(node("p", "hint", "与保存前版本的差异："));
+      panel.append(renderDiffTable(saved.diff));
+    }
+    renderImpactInto(panel, saved.impact, "影响提示（仅提示，不自动改稿）");
+  }
+
+  function renderDocumentImpact() {
+    const panel = $("#doc-impact-panel");
+    if (!panel) return;
+    panel.replaceChildren();
+    if (!docState.impact) { panel.hidden = true; return; }
+    panel.hidden = false;
+    renderImpactInto(panel, docState.impact, "影响预览（仅提示，不自动改稿）");
+  }
+
+  function renderDocumentDiff() {
+    const panel = $("#doc-diff-panel");
+    if (!panel) return;
+    panel.replaceChildren();
+    if (!docState.diff) { panel.hidden = true; return; }
+    panel.hidden = false;
+    panel.append(node("h4", "", docState.diff.title));
+    if (!docState.diff.rows.length) panel.append(node("p", "hint", "两个版本内容相同。"));
+    else panel.append(renderDiffTable(docState.diff.rows));
+  }
+
+  function renderDocumentHistory() {
+    const container = $("#doc-history");
+    if (!container) return;
+    container.replaceChildren();
+    const doc = docState.doc, history = docState.history || [];
+    const count = $("#doc-history-count");
+    if (count) count.textContent = doc ? `${history.length} 个版本` : "";
+    if (!doc) return;
+    if (!history.length) { container.append(node("p", "hint", "暂无历史版本。")); return; }
+    history.forEach((version) => {
+      const row = node("div", "doc-history-row");
+      const head = node("div", "doc-history-head");
+      head.append(node("strong", "", `v${version.version}`));
+      head.append(node("span", "muted", `${version.source || "—"} · ${version.created_by || "—"} · ${version.created_at || ""}`));
+      if (version.id === doc.version_id) head.append(node("span", "setup-badge", "当前版本"));
+      row.append(head);
+      if (version.note) row.append(node("p", "hint", `说明：${version.note}`));
+      if (version.restored_from_id) row.append(node("p", "hint", `恢复自版本记录 ${version.restored_from_id}`));
+      if (version.source_run_id) row.append(node("p", "hint", `来源运行：${version.source_run_id}`));
+      row.append(node("p", "muted", `SHA-256 ${String(version.sha256 || "").slice(0, 16)}…`));
+      const actions = node("div", "action-row");
+      if (version.version !== doc.version) {
+        const compare = node("button", "secondary-button", "与当前比较");
+        compare.type = "button";
+        compare.addEventListener("click", () => runExclusive(compare, () => compareDocumentVersion(version.version)));
+        actions.append(compare);
+      }
+      if (version.id !== doc.version_id) {
+        const restore = node("button", "secondary-button", "恢复此版本");
+        restore.type = "button";
+        restore.addEventListener("click", () => restoreDocumentVersion(version));
+        actions.append(restore);
+      }
+      if (actions.childNodes.length) row.append(actions);
+      container.append(row);
+    });
+  }
+
+  function renderDocuments() {
+    const detail = state.bookDetail;
+    const empty = $("#documents-empty"), workbench = $("#documents-workbench");
+    if (!empty || !workbench) return;
+    if (!detail) { empty.hidden = false; workbench.hidden = true; return; }
+    empty.hidden = true; workbench.hidden = false;
+    $("#documents-book-label").textContent = `${detail.book.platform_target === "fanqie-long" ? "番茄长篇" : detail.book.platform_target} · 完本模式 · ${detail.book.directory}`;
+    $("#documents-book-title").textContent = detail.book.title;
+    const docs = docState.list || [];
+    $("#documents-count").textContent = `共 ${docs.length} 个文件`;
+    renderDocumentList();
+    renderDocumentEditor();
+    renderDocumentResult();
+    renderDocumentImpact();
+    renderDocumentDiff();
+    renderDocumentHistory();
+  }
+
+  async function reloadDocumentMeta() {
+    const bookId = state.activeBookId, doc = docState.doc;
+    if (!bookId || !doc) return;
+    try {
+      const [list, history] = await Promise.all([
+        api(`/books/${bookId}/documents`),
+        api(`/books/${bookId}/documents/history?path=${encodeURIComponent(doc.path)}`),
+      ]);
+      if (state.activeBookId !== bookId) return;
+      docState.list = list; docState.history = history;
+    } catch (error) {
+      docStatus(`刷新文件列表失败：${error.message}`, "error");
+    }
+  }
+
+  async function loadDocument(path) {
+    const bookId = state.activeBookId;
+    if (!bookId) return;
+    docStatus("正在读取文档…");
+    showDocumentsError("");
+    try {
+      const doc = await api(`/books/${bookId}/documents/content?path=${encodeURIComponent(path)}`);
+      if (state.activeBookId !== bookId) return;
+      const history = await api(`/books/${bookId}/documents/history?path=${encodeURIComponent(doc.path)}`);
+      if (state.activeBookId !== bookId) return;
+      docState.path = doc.path; docState.doc = doc; docState.history = history;
+      docState.saved = null; docState.impact = null; docState.diff = null;
+      $("#doc-content").value = doc.content;
+      $("#doc-note").value = "";
+      showDocConflict("");
+      renderDocuments();
+      docStatus(`已载入 ${doc.path} · v${doc.version}`, "");
+      if (doc.dirty) showDocConflict("磁盘文件与最近登记版本不一致（可能被外部修改）。当前显示的是磁盘内容；保存会以这份内容为基准校验，不会覆盖别人的新改动。", true);
+    } catch (error) {
+      docStatus(`读取失败：${error.message}`, "error");
+      showDocumentsError(`读取文档失败：${error.message}`);
+    }
+  }
+
+  async function selectDocument(path) {
+    if (docState.path && docState.path !== path && docDirty()) {
+      const proceed = await confirmDiscardDoc();
+      if (!proceed) return;
+    }
+    await loadDocument(path);
+  }
+
+  async function ensureDocumentsLoaded() {
+    const detail = state.bookDetail;
+    if (!detail) { renderDocuments(); return; }
+    const bookId = detail.book.id;
+    if (docState.bookId !== bookId || !docState.list) {
+      docState.bookId = bookId; docState.list = null; docState.path = ""; docState.doc = null;
+      docState.history = []; docState.saved = null; docState.impact = null; docState.diff = null;
+      showDocumentsError("");
+      renderDocuments();
+      try {
+        const list = await api(`/books/${bookId}/documents`);
+        if (state.activeBookId !== bookId) return;
+        docState.list = list;
+      } catch (error) {
+        docState.list = [];
+        showDocumentsError(`读取设定/大纲列表失败：${error.message}`);
+      }
+      renderDocuments();
+      return;
+    }
+    renderDocuments();
+  }
+
+  async function refreshDocuments() {
+    if (docDirty()) {
+      const proceed = await confirmDiscardDoc();
+      if (!proceed) return;
+    }
+    const bookId = state.activeBookId, previous = docState.path;
+    if (!bookId) return;
+    try {
+      const list = await api(`/books/${bookId}/documents`);
+      if (state.activeBookId !== bookId) return;
+      docState.bookId = bookId; docState.list = list;
+      showDocumentsError("");
+      if (previous && list.some((item) => item.path === previous)) {
+        await loadDocument(previous);
+      } else {
+        docState.path = ""; docState.doc = null; docState.history = [];
+        docState.saved = null; docState.impact = null; docState.diff = null;
+        showDocConflict("");
+        renderDocuments();
+        docStatus(`文件列表已刷新 · ${new Date().toLocaleTimeString()}`, "");
+      }
+    } catch (error) {
+      docStatus(`刷新失败：${error.message}`, "error");
+    }
+  }
+
+  async function compareDocumentVersion(version) {
+    const doc = docState.doc;
+    if (!doc) return;
+    try {
+      const rows = await api(`/books/${state.activeBookId}/documents/diff?path=${encodeURIComponent(doc.path)}&from_version=${version}&to_version=${doc.version}`);
+      docState.diff = { title: `版本对比：v${version} → 当前登记版本 v${doc.version}`, rows };
+      renderDocumentDiff();
+      $("#doc-diff-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } catch (error) {
+      docStatus(`版本比较失败：${error.message}`, "error");
+    }
+  }
+
+  async function previewDocumentImpact() {
+    const doc = docState.doc;
+    if (!doc) return;
+    const content = $("#doc-content").value;
+    docStatus("正在分析影响…");
+    try {
+      const impact = await api(`/books/${state.activeBookId}/documents/impact`, { method: "POST", body: { path: doc.path, content } });
+      docState.impact = impact;
+      renderDocumentImpact();
+      docStatus("影响分析完成（仅提示，不自动改稿）", "");
+    } catch (error) {
+      docStatus(`影响分析失败：${error.message}`, "error");
+    }
+  }
+
+  function cancelDocumentEdit() {
+    const doc = docState.doc;
+    if (!doc) return;
+    $("#doc-content").value = doc.content;
+    $("#doc-note").value = "";
+    showDocConflict("");
+    docStatus("已恢复为已载入版本的内容。", "");
+    updateDocDirtyBadge();
+  }
+
+  async function saveDocument() {
+    const doc = docState.doc;
+    if (!doc) return;
+    const bookId = state.activeBookId;
+    const content = $("#doc-content").value;
+    if (content === doc.content) { docStatus("内容没有变化，无需保存。", ""); return; }
+    const note = ($("#doc-note")?.value || "").trim();
+    docStatus("正在分析影响并保存…");
+    showDocConflict("");
+    try {
+      const impact = await api(`/books/${bookId}/documents/impact`, { method: "POST", body: { path: doc.path, content } });
+      const result = await api(`/books/${bookId}/documents/save`, {
+        method: "POST", body: { path: doc.path, content, expected_sha256: doc.sha256, note },
+      });
+      let diff = [];
+      try {
+        diff = await api(`/books/${bookId}/documents/diff?path=${encodeURIComponent(doc.path)}&from_version=${doc.version}&to_version=${result.version}`);
+      } catch (_) { diff = []; }
+      docState.doc = { ...doc, ...result, dirty: false };
+      docState.saved = { result, impact, diff };
+      docState.diff = null;
+      docState.impact = null;
+      $("#doc-content").value = result.content;
+      $("#doc-note").value = "";
+      docStatus(`已保存为 v${result.version}；旧版本保留在历史中。`, "ok");
+      await reloadDocumentMeta();
+      renderDocuments();
+    } catch (error) {
+      if (error.code === "E_CONFLICT") {
+        showDocConflict(`保存被拒绝：${error.message}。没有覆盖任何内容。请重新载入最新文件后再修改。`, true);
+        docStatus("保存冲突，未写入", "error");
+      } else {
+        docStatus(`保存失败：${error.message}`, "error");
+        void showAppDialog(`保存文档失败：${error.message}`, "设定与大纲");
+      }
+    }
+  }
+
+  function restoreDocumentVersion(version) {
+    const doc = docState.doc;
+    if (!doc) return;
+    showDecisionDialog(`将把 ${doc.path} 恢复为历史版本 v${version.version}。\n恢复会生成一个新版本，不会删除任何旧版本，也不会覆盖历史。`, {
+      title: "恢复历史版本", primaryLabel: "恢复此版本",
+      onPrimary: () => runExclusive(null, async () => {
+        const bookId = state.activeBookId;
+        try {
+          const note = ($("#doc-note")?.value || "").trim() || `恢复自版本 v${version.version}`;
+          const result = await api(`/books/${bookId}/documents/restore`, {
+            method: "POST", body: { path: doc.path, version_id: version.id, note },
+          });
+          let diff = [];
+          try {
+            diff = await api(`/books/${bookId}/documents/diff?path=${encodeURIComponent(doc.path)}&from_version=${doc.version}&to_version=${result.version}`);
+          } catch (_) { diff = []; }
+          docState.doc = { ...doc, ...result, dirty: false };
+          docState.saved = { result, impact: null, diff };
+          docState.diff = null; docState.impact = null;
+          $("#doc-content").value = result.content;
+          $("#doc-note").value = "";
+          showDocConflict("");
+          docStatus(`已恢复为 v${result.version}（新版本，旧版本保留）`, "ok");
+          await reloadDocumentMeta();
+          renderDocuments();
+        } catch (error) {
+          docStatus(`恢复失败：${error.message}`, "error");
+          void showAppDialog(`恢复文档版本失败：${error.message}`, "设定与大纲");
+        }
+      }),
+      secondaryLabel: "取消",
+    });
+  }
+
   function renderWriting() {
     const detail = state.bookDetail;
     const empty = $("#writing-empty");
@@ -1101,6 +2309,7 @@
     if (!detail) {
       empty.hidden = false;
       workbench.hidden = true;
+      updateNavActivity();
       return;
     }
     empty.hidden = true;
@@ -1109,6 +2318,7 @@
     $("#writing-book-label").textContent = `${detail.book.platform_target === "fanqie-long" ? "番茄长篇" : detail.book.platform_target} · 完本模式 · ${detail.book.directory}`;
     const runs = detail.writing_runs || [];
     const latest = runs[0] || null;
+    renderProposalSticky(detail.latest_proposal);
     const runMatchesProposal = Boolean(latest && detail.latest_proposal?.status === "confirmed" && detail.latest_proposal.id === latest.proposal_id);
     $("#writing-status-tag").textContent = latest ? runLabel(latest) : "尚未运行";
     const summary = $("#writing-summary");
@@ -1129,7 +2339,7 @@
         });
       }
     } else {
-      const title = latest.mode === "planning" ? "开书规划" : `正文第 ${latest.target_chapters.join("、")} 章`;
+      const title = runModeLabel(latest);
       summary.append(node("strong", "", `${title} · v运行 ${latest.id}`));
       if (latest.envelope && latest.envelope.summary) summary.append(node("p", "", latest.envelope.summary));
       const stamp = latest.started_at || latest.created_at;
@@ -1256,6 +2466,20 @@
           await executeAndWait(run.id);
         });
       }
+      const latestApproved = runs.find((run) => run.status === "approved" && ["drafting", "revision"].includes(run.mode));
+      const activeRun = runs.some((run) => ["queued", "running", "awaiting_gate"].includes(run.status));
+      if (latestApproved && !activeRun && runMatchesProposal
+        && ["cancelled", "failed", "interrupted", "blocked", "check_failed"].includes(latest.status)) {
+        const approvedChapters = latestApproved.target_chapters || [];
+        const approvedLast = approvedChapters.length ? Math.max(...approvedChapters) : 0;
+        const next = [approvedLast + 1, approvedLast + 2, approvedLast + 3];
+        addAction(actions, `继续生成第 ${next.join("、")} 章`, "primary-button", async () => {
+          const child = await api(`/writing-runs/${latestApproved.id}/continue-next`, { method: "POST", body: {} });
+          await executeAndWait(child.id);
+        });
+        const approvedLabel = approvedChapters.length ? `（第 ${approvedChapters.join("、")} 章）` : "";
+        actions.append(node("span", "hint", `从最近一次已通过的批次${approvedLabel}继续下一批；不会重启上面这次任务，也不会自动过 Gate。`));
+      }
       if (["check_failed", "cancelled"].includes(latest.status) && runMatchesProposal) {
         const cleanRecommended = envelopeFailureCount(latest, runs) >= 2;
         addAction(actions, cleanRecommended ? "重新开始新任务（清空旧会话，推荐）" : "不再续接，重新启动一个新任务",
@@ -1275,21 +2499,32 @@
       runs.slice(0, 30).forEach((run) => {
         const row = node("div", "run-history-row");
         const head = node("div", "run-row"); head.style.border = "0"; head.style.padding = "0"; head.style.background = "transparent";
-        const titleText = `${run.mode === "planning" ? "开书规划" : `正文第 ${run.target_chapters.join("、")} 章`} · ${runLabel(run)}`;
+        const rowActions = node("span", "run-row-actions");
+        const titleText = `${runModeLabel(run)} · ${runLabel(run)}`;
         head.append(node("strong", "", titleText));
         if (run.status === "awaiting_review") {
           const statusButton = node("button", "ghost-button review-jump", "待审稿");
           statusButton.type = "button";
           statusButton.addEventListener("click", () => openReviewRun(run.id));
-          head.append(statusButton);
+          rowActions.append(statusButton);
         } else {
-          if (run.status === "approved" && run.mode === "drafting") {
+          if (run.status === "approved" && ["drafting", "revision"].includes(run.mode)) {
             const second = node("button", "ghost-button review-jump", "二次修改");
-            second.type = "button"; second.title = "当前仅开放查看已通过批次；返修功能后置";
+            second.type = "button"; second.title = "对已通过批次发起二次修改（不覆盖旧版本）";
             second.addEventListener("click", () => openReviewRun(run.id));
-            head.append(second);
+            rowActions.append(second);
           }
         }
+        if (run.last_message_path) {
+          const aiButton = node("button", "ghost-button review-jump", "AI 最终回复");
+          aiButton.type = "button";
+          aiButton.title = "查看该运行保存的 AI 最终回复";
+          aiButton.addEventListener("click", async () => {
+            try { await showAiFinalMessage(run.id); } catch (error) { showWritingError(error.message); }
+          });
+          rowActions.append(aiButton);
+        }
+        if (rowActions.childNodes.length) head.append(rowActions);
         row.append(head);
         const meta = node("div", "meta");
         const opened = run.started_at || run.created_at;
@@ -1318,6 +2553,271 @@
         history.append(row);
       });
     }
+    updateNavActivity();
+  }
+
+  const supervisorStatusNames = { active: "运行中", paused: "已暂停", cancelled: "已取消", completed: "已完成", failed: "失败" };
+
+  function resetSupervisorState() {
+    clearTimeout(supervisorState.timer);
+    supervisorState.bookId = ""; supervisorState.sessions = []; supervisorState.loading = false;
+    supervisorState.message = ""; supervisorState.messageKind = "";
+  }
+
+  function setSupervisorMessage(message, kind = "") {
+    supervisorState.message = message || ""; supervisorState.messageKind = kind;
+    const status = $("#supervisor-status");
+    if (!status) return;
+    status.textContent = message || "";
+    status.className = "form-status" + (kind ? " " + kind : "");
+  }
+
+  function renderSupervisor(session) {
+    const box = node("article", "supervisor-item");
+    const head = node("div", "supervisor-head");
+    head.append(node("strong", "", `监督 ${session.id}`));
+    head.append(node("span", `setup-badge ${session.status}`, supervisorStatusNames[session.status] || session.status));
+    box.append(head);
+    box.append(node("p", "muted", `预算：已排队 ${session.batches_started}/${session.max_batches} 批 · ${session.chapters_started}/${session.max_chapters} 章`));
+    box.append(node("p", "muted", `间隔 ${session.interval_seconds}s · 退避 ${session.backoff_seconds}s · 连续失败 ${session.consecutive_failures}`));
+    if (session.next_run_at) box.append(node("p", "muted", `下次运行：${session.next_run_at}`));
+    if (session.last_run_id) box.append(node("p", "muted", `最近排队运行：${session.last_run_id}`));
+    if (session.last_error) box.append(node("p", "risk", `最近错误：${session.last_error}`));
+    box.append(node("p", "muted", `创建 ${session.created_at || "—"}${session.paused_at ? ` · 暂停 ${session.paused_at}` : ""}${session.cancelled_at ? ` · 取消 ${session.cancelled_at}` : ""}`));
+    const actions = node("div", "action-row");
+    if (session.status === "active") {
+      addAction(actions, "暂停", "secondary-button", async () => {
+        await api(`/supervisors/${session.id}/pause`, { method: "POST", body: {} });
+        setSupervisorMessage(`监督 ${session.id} 已暂停。`, "ok");
+        await loadSupervisors();
+      });
+    }
+    if (session.status === "paused") {
+      addAction(actions, "继续", "secondary-button", async () => {
+        await api(`/supervisors/${session.id}/resume`, { method: "POST", body: {} });
+        setSupervisorMessage(`监督 ${session.id} 已继续。`, "ok");
+        await loadSupervisors();
+      });
+    }
+    if (["active", "paused"].includes(session.status)) {
+      addAction(actions, "取消", "secondary-button", async () => {
+        await api(`/supervisors/${session.id}/cancel`, { method: "POST", body: {} });
+        setSupervisorMessage(`监督 ${session.id} 已取消。`, "ok");
+        await loadSupervisors();
+      });
+    }
+    if (actions.childNodes.length) box.append(actions);
+    return box;
+  }
+
+  function renderSupervisors() {
+    const list = $("#supervisor-list");
+    if (!list) return;
+    const status = $("#supervisor-status");
+    if (status) {
+      status.textContent = supervisorState.message || "";
+      status.className = "form-status" + (supervisorState.messageKind ? " " + supervisorState.messageKind : "");
+    }
+    const start = $("#supervisor-start");
+    if (start) start.disabled = !state.bookDetail;
+    list.replaceChildren();
+    if (!state.bookDetail) { list.append(node("p", "hint", "请先选择一本书。")); updateNavActivity(); return; }
+    const sessions = supervisorState.sessions || [];
+    if (!sessions.length) {
+      list.append(node("p", "hint", "还没有监督会话。监督器只在最新批次已由作者批准后排队下一批，不会自动批准或发布。"));
+      updateNavActivity();
+      return;
+    }
+    sessions.forEach((session) => list.append(renderSupervisor(session)));
+    updateNavActivity();
+  }
+
+  function scheduleSupervisorPoll() {
+    clearTimeout(supervisorState.timer);
+    const active = (supervisorState.sessions || []).some((session) => session.status === "active");
+    if (!active) return;
+    if (document.querySelector(".view.active")?.dataset.panel !== "writing") return;
+    supervisorState.timer = setTimeout(() => { loadSupervisors(); }, 3000);
+  }
+
+  async function loadSupervisors() {
+    const detail = state.bookDetail;
+    if (!detail) { supervisorState.bookId = ""; supervisorState.sessions = []; renderSupervisors(); return; }
+    const bookId = detail.book.id;
+    if (supervisorState.loading) return;
+    supervisorState.loading = true;
+    if (supervisorState.bookId !== bookId) { supervisorState.bookId = bookId; supervisorState.sessions = []; }
+    try {
+      const sessions = await api(`/books/${bookId}/supervisors`);
+      if (state.activeBookId !== bookId) return;
+      supervisorState.sessions = sessions;
+    } catch (error) {
+      setSupervisorMessage(`监督器列表读取失败：${error.message}`, "error");
+    } finally {
+      supervisorState.loading = false;
+    }
+    renderSupervisors();
+    scheduleSupervisorPoll();
+  }
+
+  async function startSupervisor() {
+    const detail = state.bookDetail;
+    if (!detail) throw new Error("请先选择一本书");
+    const readInt = (selector, name) => {
+      const value = Number($(selector).value);
+      if (!Number.isInteger(value) || value < 1) throw new Error(`${name} 必须是正整数`);
+      return value;
+    };
+    const readNumber = (selector, name) => {
+      const value = Number($(selector).value);
+      if (!Number.isFinite(value) || value <= 0) throw new Error(`${name} 必须是正数`);
+      return value;
+    };
+    const body = {
+      max_batches: readInt("#supervisor-max-batches", "最多批数"),
+      max_chapters: readInt("#supervisor-max-chapters", "最多章数"),
+      interval_seconds: readNumber("#supervisor-interval", "间隔秒"),
+      backoff_seconds: readNumber("#supervisor-backoff", "退避秒"),
+    };
+    const session = await api(`/books/${detail.book.id}/supervisors`, { method: "POST", body });
+    setSupervisorMessage(`监督 ${session.id} 已启动；只排队下一批，不自动批准或发布。`, "ok");
+    await loadSupervisors();
+  }
+
+  const globalReviewStatusNames = { queued: "已排队", running: "运行中", succeeded: "已完成", failed: "失败", cancelled: "已取消", interrupted: "已中断" };
+
+  function resetGlobalReviewState() {
+    clearTimeout(globalReviewState.timer);
+    globalReviewState.bookId = ""; globalReviewState.reviews = []; globalReviewState.loading = false;
+    globalReviewState.message = ""; globalReviewState.messageKind = "";
+  }
+
+  function setGlobalReviewMessage(message, kind = "") {
+    globalReviewState.message = message || ""; globalReviewState.messageKind = kind;
+    const status = $("#global-review-status");
+    if (!status) return;
+    status.textContent = message || "";
+    status.className = "form-status" + (kind ? " " + kind : "");
+  }
+
+  function renderGlobalReview(review) {
+    const box = node("article", "global-review-item");
+    const head = node("div", "global-review-head");
+    head.append(node("strong", "", `全局审稿 ${review.id}`));
+    head.append(node("span", `setup-badge ${review.status}`, globalReviewStatusNames[review.status] || review.status));
+    box.append(head);
+    box.append(node("p", "muted", `发起 ${review.created_at || "—"}${review.started_at ? ` · 开始 ${review.started_at}` : ""}${review.finished_at ? ` · 结束 ${review.finished_at}` : ""}${review.tokens ? ` · tokens ${review.tokens}` : ""}`));
+    if (review.instructions) box.append(node("p", "hint", `补充要求：${review.instructions}`));
+    if (review.error) box.append(node("p", "risk", `错误：${review.error}`));
+    const actions = node("div", "action-row");
+    if (review.status === "queued") {
+      addAction(actions, "执行全局审稿（后台）", "primary-button", async () => {
+        await api(`/global-reviews/${review.id}/execute`, { method: "POST", body: {} });
+        setGlobalReviewMessage(`全局审稿 ${review.id} 已提交执行；只诊断，不改稿。`, "ok");
+        await loadGlobalReviews();
+      });
+    }
+    if (["queued", "running"].includes(review.status)) {
+      addAction(actions, "取消全局审稿", "secondary-button", async () => {
+        await api(`/global-reviews/${review.id}/cancel`, { method: "POST", body: {} });
+        setGlobalReviewMessage(`已请求取消全局审稿 ${review.id}。`, "ok");
+        await loadGlobalReviews();
+      });
+    }
+    if (actions.childNodes.length) box.append(actions);
+    const result = review.result;
+    if (result) {
+      if (result.summary) box.append(node("p", "", `摘要：${result.summary}`));
+      const issues = Array.isArray(result.issues) ? result.issues : [];
+      if (!issues.length) box.append(node("p", "hint", "本次审稿没有列出问题。"));
+      issues.forEach((issue, index) => {
+        const item = node("div", "global-issue");
+        const issueHead = node("div", "global-issue-head");
+        issueHead.append(node("span", `severity severity-${issue.severity || "soft"}`, issue.severity === "hard" ? "硬伤" : "建议"));
+        issueHead.append(node("strong", "", `#${index + 1} ${issue.category || "未分类"}`));
+        issueHead.append(node("span", "muted", `章节：${(issue.chapters || []).join("、") || "未定位"}`));
+        item.append(issueHead);
+        item.append(node("p", "", `证据：${issue.evidence || "—"}`));
+        item.append(node("p", "", `建议：${issue.suggestion || "—"}`));
+        const issueActions = node("div", "action-row");
+        if (review.status === "succeeded") {
+          addAction(issueActions, "转为局部返修", "secondary-button", async () => {
+            const run = await api(`/global-reviews/${review.id}/to-revision`, { method: "POST", body: { issue_index: index } });
+            setGlobalReviewMessage(`问题 #${index + 1} 已转为局部返修任务 ${run.id}（排队，未自动执行；可在创作页执行）。`, "ok");
+            await refreshDetail();
+            await loadGlobalReviews();
+          });
+        }
+        if (issueActions.childNodes.length) item.append(issueActions);
+        box.append(item);
+      });
+    }
+    return box;
+  }
+
+  function renderGlobalReviews() {
+    const list = $("#global-review-list");
+    if (!list) return;
+    const status = $("#global-review-status");
+    if (status) {
+      status.textContent = globalReviewState.message || "";
+      status.className = "form-status" + (globalReviewState.messageKind ? " " + globalReviewState.messageKind : "");
+    }
+    const start = $("#global-review-start");
+    if (start) start.disabled = !state.bookDetail;
+    list.replaceChildren();
+    if (!state.bookDetail) {
+      list.append(node("p", "hint", "请先用右上角书籍下拉选择一本书，再发起全局审稿。"));
+      updateNavActivity();
+      return;
+    }
+    const reviews = globalReviewState.reviews || [];
+    if (!reviews.length) {
+      list.append(node("p", "hint", "还没有全局审稿记录。全局审稿只诊断，不会自动改稿、批准或发布。"));
+      updateNavActivity();
+      return;
+    }
+    reviews.forEach((review) => list.append(renderGlobalReview(review)));
+    updateNavActivity();
+  }
+
+  function scheduleGlobalReviewPoll() {
+    clearTimeout(globalReviewState.timer);
+    const active = (globalReviewState.reviews || []).some((review) => ["queued", "running"].includes(review.status));
+    if (!active) return;
+    if (document.querySelector(".view.active")?.dataset.panel !== "review") return;
+    globalReviewState.timer = setTimeout(() => { loadGlobalReviews(); }, 2000);
+  }
+
+  async function loadGlobalReviews() {
+    const detail = state.bookDetail;
+    if (!detail) { globalReviewState.bookId = ""; globalReviewState.reviews = []; renderGlobalReviews(); return; }
+    const bookId = detail.book.id;
+    if (globalReviewState.loading) return;
+    globalReviewState.loading = true;
+    if (globalReviewState.bookId !== bookId) { globalReviewState.bookId = bookId; globalReviewState.reviews = []; }
+    try {
+      const reviews = await api(`/books/${bookId}/global-reviews`);
+      if (state.activeBookId !== bookId) return;
+      globalReviewState.reviews = reviews;
+    } catch (error) {
+      setGlobalReviewMessage(`全局审稿列表读取失败：${error.message}`, "error");
+    } finally {
+      globalReviewState.loading = false;
+    }
+    renderGlobalReviews();
+    scheduleGlobalReviewPoll();
+  }
+
+  async function startGlobalReview() {
+    const detail = state.bookDetail;
+    if (!detail) throw new Error("请先选择一本书");
+    const instructions = $("#global-review-instructions").value.trim();
+    setGlobalReviewMessage("正在创建全局审稿任务…");
+    const review = await api(`/books/${detail.book.id}/global-reviews`, { method: "POST", body: { instructions } });
+    $("#global-review-instructions").value = "";
+    setGlobalReviewMessage(`全局审稿 ${review.id} 已排队；点击“执行全局审稿”后才会调用模型。`, "ok");
+    await loadGlobalReviews();
   }
 
   function releaseSplit(value) {
@@ -1341,12 +2841,18 @@
     if (!detail) {
       $("#release-empty").hidden = false;
       $("#release-workbench").hidden = true;
+      const disabledNote = $("#publisher-disabled-note");
+      if (disabledNote) disabledNote.hidden = true;
       return;
     }
     $("#release-empty").hidden = true;
     $("#release-workbench").hidden = false;
+    const enabled = publisherEnabled();
+    const disabledNote = $("#publisher-disabled-note");
+    if (disabledNote) disabledNote.hidden = enabled;
     $("#release-book-label").textContent = `${detail.book.title} · ${detail.book.platform_target === "fanqie-long" ? "番茄长篇" : detail.book.platform_target} · 完本模式`;
     renderPublisherBridge();
+    renderPublisherSetup();
     const form = $("#release-form-panel");
     const start = $("#release-start-actions");
     start.replaceChildren();
@@ -1387,7 +2893,7 @@
     }
     $("#release-status-tag").textContent = `v${profile.version} · ${profile.status === "confirmed" ? "已确认落档" : "草稿"}`;
     $("#release-intro-text").textContent = profile.status === "confirmed"
-      ? `已在 ${profile.confirmed_at} 确认落档；封面策略：平台模板自动封面。平台开书与发布使用本机发布器工作台，本页不提交平台动作。`
+      ? `已在 ${profile.confirmed_at} 确认落档；封面策略：平台模板自动封面。平台开书与发布通过下方本机发布器桥接执行，仍需作者本人登录与确认。`
       : "这是真实 story-publish 草稿。非空字段仍是建议，请核对、补全后再确认；保存草稿不会调用模型。";
     form.hidden = false;
     const f = profile.fields.fields;
@@ -1458,13 +2964,15 @@
   }
 
   async function refreshPublisherOverview() {
-    if (!state.activeBookId) { state.publisherInfo = null; renderPublisherBridge(); return; }
+    if (!publisherEnabled()) { state.publisherInfo = null; renderPublisherBridge(); updateNavActivity(); return; }
+    if (!state.activeBookId) { state.publisherInfo = null; renderPublisherBridge(); updateNavActivity(); return; }
     try {
       state.publisherInfo = await api(`/books/${state.activeBookId}/publisher`);
     } catch (error) {
       state.publisherInfo = { error: error.message };
     }
     renderPublisherBridge();
+    updateNavActivity();
   }
 
   async function refreshPublisherOperation(operationId) {
@@ -1486,7 +2994,7 @@
   function renderPublisherBridge() {
     const panel = $("#platform-bridge");
     const detail = state.bookDetail;
-    if (!detail || !detail.book.publish_enabled) { panel.hidden = true; return; }
+    if (!detail || !detail.book.publish_enabled || !publisherEnabled()) { panel.hidden = true; return; }
     panel.hidden = false;
     const container = $("#platform-status");
     const actions = $("#platform-actions");
@@ -1512,11 +3020,11 @@
     container.append(line);
     const platform = info.platform_book || {};
     if (platform.id) {
-      container.append(node("p", "", `已关联平台作品《${platform.title || detail.book.title}》 · 作品 ID ${platform.id} · ${platform.mode || "模式未知"}。平台写动作和作者端核验仍由原发布器工作台处理。`));
+      container.append(node("p", "", `已关联平台作品《${platform.title || detail.book.title}》 · 作品 ID ${platform.id} · ${platform.mode || "模式未知"}。平台写动作和作者端核验可在下方桥接按钮发起，仍需作者本人登录与确认。`));
     } else {
       container.append(node("p", "muted", "尚未创建平台作品。确认发布资料后，可在这个新工作台发起“准备开书表单”，它不会创建作品。"));
     }
-    const link = node("a", "secondary-button", "打开发布器原生工作台（过渡）");
+    const link = node("a", "secondary-button", "打开发布器原生工作台（备用入口）");
     link.href = "http://127.0.0.1:8770/";
     link.target = "_blank";
     link.rel = "noopener noreferrer";
@@ -1631,6 +3139,158 @@
     }
   }
 
+  function resetPublisherSetupState() {
+    publisherSetupState.bookId = ""; publisherSetupState.installer = null; publisherSetupState.runtime = null;
+    publisherSetupState.running = false; publisherSetupState.share = null; publisherSetupState.error = "";
+    const message = $("#publisher-setup-message");
+    if (message) message.textContent = "";
+  }
+
+  function setPublisherSetupMessage(message, kind = "") {
+    const element = $("#publisher-setup-message");
+    if (!element) return;
+    element.textContent = message || "";
+    element.className = "form-status" + (kind ? " " + kind : "");
+  }
+
+  async function refreshPublisherSetup() {
+    if (!publisherEnabled()) {
+      resetPublisherSetupState();
+      renderPublisherSetup();
+      return;
+    }
+    const detail = state.bookDetail;
+    if (!detail || !state.activeBookId) {
+      resetPublisherSetupState();
+      renderPublisherSetup();
+      return;
+    }
+    const bookId = detail.book.id;
+    try {
+      const [setup, share] = await Promise.all([
+        api(`/books/${bookId}/publisher/setup`),
+        api(`/books/${bookId}/publisher/share`),
+      ]);
+      if (state.activeBookId !== bookId) return;
+      publisherSetupState.bookId = bookId;
+      publisherSetupState.installer = setup.installer || null;
+      publisherSetupState.runtime = setup.runtime || null;
+      publisherSetupState.running = Boolean(setup.running);
+      publisherSetupState.share = share || null;
+      publisherSetupState.error = "";
+    } catch (error) {
+      publisherSetupState.error = error.message;
+    }
+    renderPublisherSetup();
+  }
+
+  function renderPublisherShare(container, share, detail) {
+    if (!share) {
+      container.append(node("p", "hint", "尚未读取当前书共享范围。"));
+      return;
+    }
+    container.append(node("p", "muted", `共享契约：${share.contract || "—"} · 仅共享当前书《${share.book?.title || detail.book.title}》`));
+    container.append(node("p", "muted", `书目录：${share.book?.directory || detail.book.directory}`));
+    const platform = share.platform || {};
+    container.append(node("p", "muted", `平台作品：${platform.book_id ? `${platform.title || detail.book.title} · ID ${platform.book_id} · ${platform.mode || "模式未知"}` : "尚未关联"}`));
+    const gate = share.gate || {};
+    container.append(node("p", "muted", `Gate 已批准章节：${(gate.approved_chapters || []).join("、") || "无"} · 待审章节：${(gate.pending || []).join("、") || "无"}`));
+    const profile = share.release_profile;
+    if (profile) {
+      const details = node("details", "share-fields");
+      details.append(node("summary", "", "已确认发布资料字段（只读）"));
+      const dl = node("dl", "definition-grid");
+      const push = (label, value) => {
+        dl.append(node("dt", "", label), node("dd", "", value === null || value === undefined || value === "" ? "—" : String(value)));
+      };
+      push("书名", profile.book_title); push("笔名", profile.pen_name); push("目标读者", profile.audience);
+      push("主角 1", profile.protagonist1); push("主角 2", profile.protagonist2); push("模式", profile.mode);
+      push("阅读标签", Object.entries(profile.reading_tags || {}).map(([k, v]) => `${k}：${v}`).join("；"));
+      push("内容标签", Object.entries(profile.content_tags || {}).map(([k, v]) => `${k}：${v}`).join("；"));
+      push("封面策略", profile.cover_strategy); push("简介", profile.synopsis); push("封面提示词", profile.cover_prompt);
+      details.append(dl);
+      container.append(details);
+    } else {
+      container.append(node("p", "hint", "尚无已确认的发布资料；共享范围不含未确认草稿。"));
+    }
+    const diagnostics = share.diagnostics || {};
+    if (diagnostics.summary || (diagnostics.warnings || []).length) {
+      container.append(node("p", "muted", `诊断：${diagnostics.summary || "—"}${(diagnostics.warnings || []).length ? ` · 警告：${diagnostics.warnings.join("；")}` : ""}`));
+    }
+    container.append(node("p", "hint", `不共享：${(share.excluded || []).join("、") || "—"}。只共享当前书允许字段，不含其他书、模型配置、API Key、Cookie 或原始日志。`));
+  }
+
+  function renderPublisherSetup() {
+    const panel = $("#publisher-setup-panel");
+    if (!panel) return;
+    if (!publisherEnabled()) { panel.hidden = true; return; }
+    const detail = state.bookDetail;
+    if (!detail) { panel.hidden = true; return; }
+    panel.hidden = false;
+    const badge = $("#publisher-setup-badge");
+    const statusBox = $("#publisher-setup-status");
+    const actions = $("#publisher-setup-actions");
+    const shareBox = $("#publisher-share");
+    statusBox.replaceChildren(); actions.replaceChildren(); shareBox.replaceChildren();
+    if (publisherSetupState.error) {
+      badge.textContent = "读取失败";
+      statusBox.append(node("p", "risk", `发布器安装状态读取失败：${publisherSetupState.error}`));
+      const retry = node("button", "secondary-button", "重新读取");
+      retry.type = "button";
+      retry.addEventListener("click", () => runExclusive(retry, refreshPublisherSetup));
+      actions.append(retry);
+      renderPublisherShare(shareBox, publisherSetupState.share, detail);
+      return;
+    }
+    const installer = publisherSetupState.installer;
+    if (!installer) {
+      badge.textContent = "读取中…";
+      statusBox.append(node("p", "muted", "正在读取发布器安装状态…"));
+      return;
+    }
+    const stateNames = { not_installed: "未安装", installed_not_running: "已安装未运行", running: "运行中", incompatible: "不兼容" };
+    badge.textContent = stateNames[installer.state] || installer.state || "未知";
+    const info = node("div", "publisher-setup-info");
+    info.append(node("p", "", `状态：${stateNames[installer.state] || installer.state}${installer.detail ? ` · ${installer.detail}` : ""}`));
+    info.append(node("p", "muted", `版本：${installer.version || "未读取"} · 目标目录：${installer.target_dir || "—"}`));
+    info.append(node("p", "muted", `GitHub：${installer.github_url || "—"}`));
+    info.append(node("p", "muted", `安装命令：${installer.install_command || "—"}`));
+    const runtime = publisherSetupState.runtime;
+    if (runtime) {
+      info.append(node("p", "muted", `运行记录：PID ${runtime.pid ?? "—"} · 日志 ${runtime.log || "—"} · 共享工作区 ${runtime.workspace || "—"} · 当前书 ${runtime.book_id || "—"}`));
+    } else {
+      info.append(node("p", "muted", "运行记录：尚未启动（无 PID/日志/共享工作区）"));
+    }
+    info.append(node("p", "muted", `进程检测：${publisherSetupState.running ? "正在运行" : "未运行"}`));
+    statusBox.append(info);
+    const addSetupButton = (label, className, action, params, disabled) => {
+      const button = node("button", className, label);
+      button.type = "button"; button.disabled = Boolean(disabled);
+      button.addEventListener("click", () => runExclusive(button, async () => {
+        setPublisherSetupMessage(`正在启动：${label}…`);
+        try {
+          const job = await startSetupAction(action, params, () => { refreshPublisherSetup(); refreshSetup({ silent: true }); });
+          setPublisherSetupMessage(`已启动环境任务：${job.label || label}（${job.id}）`, "ok");
+        } catch (error) {
+          setPublisherSetupMessage(setupActionError(error), "error");
+        }
+      }));
+      actions.append(button);
+    };
+    addSetupButton("下载发布器仓库", "secondary-button", "download_publisher", { target_dir: installer.target_dir }, !installer.can_download);
+    addSetupButton("初始化发布器环境", "secondary-button", "install_publisher_env", {}, !installer.installed);
+    addSetupButton("启动发布器", "primary-button", "start_publisher_service",
+      { book_id: detail.book.id, book_dir: detail.book.directory }, !installer.installed || publisherSetupState.running);
+    addSetupButton("停止发布器", "secondary-button", "stop_publisher_service", {}, !publisherSetupState.running && !runtime);
+    addSetupButton("启动专用 Chrome", "secondary-button", "start_browser", {}, !installer.installed);
+    addSetupButton("检查登录", "secondary-button", "check_login", {}, !installer.installed);
+    const refresh = node("button", "ghost-button", "刷新状态");
+    refresh.type = "button";
+    refresh.addEventListener("click", () => runExclusive(refresh, refreshPublisherSetup));
+    actions.append(refresh);
+    renderPublisherShare(shareBox, publisherSetupState.share, detail);
+  }
+
   async function createBook(event) {
     event.preventDefault();
     const status = $("#new-book-status");
@@ -1667,122 +3327,498 @@
     }
   }
 
-  function renderSetupJob(job) {
-    const panel = $("#setup-job");
-    state.setupJobId = job.id;
-    panel.hidden = false;
-    $("#setup-job-label").textContent = job.label || "环境任务";
-    const names = { queued: "排队中", running: "执行中", succeeded: "已完成", failed: "失败", cancelled: "已终止" };
-    $("#setup-job-state").textContent = names[job.state] || job.state;
-    $("#setup-progress").value = job.progress || 0;
-    $("#setup-job-percent").textContent = `${job.progress || 0}%`;
-    $("#setup-job-message").textContent = job.message || "";
-    panel.classList.toggle("failed", job.state === "failed");
-    panel.classList.toggle("done", job.state === "succeeded");
-    $("#setup-job-cancel").hidden = !["queued", "running"].includes(job.state);
+  const setupStateNames = { queued: "排队中", running: "执行中", succeeded: "已完成", failed: "失败", cancelled: "已终止" };
+
+  function setupActionLabel(action) {
+    return state.setup?.actions?.[action] || action;
+  }
+
+  function setupActionError(error) {
+    if (error?.code === "E_CONFLICT") return `同一资源的环境任务正在执行，未重复启动：${error.message}`;
+    return error?.message || "环境操作失败";
+  }
+
+  function trimSetupJobs() {
+    while (state.setupJobOrder.length > 10) {
+      const oldest = state.setupJobOrder.shift();
+      state.setupJobs.delete(oldest);
+      state.setupJobCallbacks.delete(oldest);
+    }
+  }
+
+  function persistSetupJobs() {
+    try {
+      localStorage.setItem("penzhen.setupJobs", JSON.stringify(state.setupJobOrder.slice(-10)));
+      const last = state.setupJobOrder[state.setupJobOrder.length - 1];
+      if (last) localStorage.setItem("penzhen.lastSetupJob", last);
+    } catch (_) { /* 本地存储不可用时只保留内存状态 */ }
+  }
+
+  function renderSetupJobRow(job) {
+    const row = node("div", "panel setup-job setup-job-row");
+    row.classList.toggle("failed", job.state === "failed");
+    row.classList.toggle("done", job.state === "succeeded");
+    const head = node("div", "setup-job-head");
+    head.append(node("strong", "", job.label || job.action || "环境任务"));
+    head.append(node("span", "", setupStateNames[job.state] || job.state));
+    const cancel = node("button", "secondary-button", "终止环境任务");
+    cancel.type = "button";
+    cancel.hidden = !["queued", "running"].includes(job.state);
+    cancel.addEventListener("click", () => cancelSetupJob(job.id));
+    head.append(cancel);
+    row.append(head);
+    const progress = node("progress");
+    progress.max = 100; progress.value = job.progress || 0;
+    progress.setAttribute("aria-label", `${job.label || "环境任务"} 进度`);
+    row.append(progress);
+    const foot = node("div", "setup-job-foot");
+    foot.append(node("span", "", `${job.progress || 0}%`), node("span", "", job.message || ""));
+    row.append(foot);
+    return row;
+  }
+
+  function renderSetupJobs() {
+    const jobs = state.setupJobOrder.map((id) => state.setupJobs.get(id)).filter(Boolean);
+    const wrap = $("#setup-jobs-wrap");
+    if (wrap) wrap.hidden = !jobs.length;
+    ["#setup-jobs", "#publisher-setup-jobs"].forEach((selector) => {
+      const container = $(selector);
+      if (!container) return;
+      container.replaceChildren();
+      container.hidden = !jobs.length;
+      jobs.forEach((job) => container.append(renderSetupJobRow(job)));
+    });
+    updateNavActivity();
+  }
+
+  async function cancelSetupJob(jobId) {
+    try {
+      const job = await api(`/setup/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST", body: {} });
+      state.setupJobs.set(job.id, job);
+      renderSetupJobs();
+    } catch (error) {
+      const status = $("#setup-refresh-status");
+      if (status) status.textContent = `终止失败：${error.message}`;
+    }
   }
 
   async function pollSetupJob(jobId) {
-    for (let i = 0; i < 1200; i += 1) {
-      const job = await api(`/setup/jobs/${encodeURIComponent(jobId)}`);
-      renderSetupJob(job);
-      if (!["queued", "running"].includes(job.state)) { await refreshSetup(); return job; }
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (state.setupJobPolls.has(jobId)) return;
+    state.setupJobPolls.add(jobId);
+    try {
+      for (let i = 0; i < 1200; i += 1) {
+        const job = await api(`/setup/jobs/${encodeURIComponent(jobId)}`);
+        state.setupJobs.set(job.id, job);
+        renderSetupJobs();
+        if (!["queued", "running"].includes(job.state)) {
+          const callback = state.setupJobCallbacks.get(jobId);
+          state.setupJobCallbacks.delete(jobId);
+          if (callback) {
+            try { await callback(job); } catch (_) { /* 回调失败不改变任务终态 */ }
+          }
+          resolveSetupJobWaiters(jobId, job);
+          return job;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+      throw new Error("环境任务仍在执行，请稍后重新检查，不要重复点击");
+    } catch (error) {
+      const job = state.setupJobs.get(jobId);
+      if (job) {
+        state.setupJobs.set(jobId, { ...job, message: `状态读取失败：${error.message}` });
+        renderSetupJobs();
+      }
+      resolveSetupJobWaiters(jobId, job || { id: jobId, state: "failed", message: `状态读取失败：${error.message}` });
+    } finally {
+      state.setupJobPolls.delete(jobId);
     }
-    throw new Error("环境任务仍在执行，请稍后重新检查，不要重复点击");
   }
 
-  async function startSetupAction(action, button) {
-    $("#setup-refresh-status").textContent = "";
-    button.disabled = true;
-    try {
-      const job = await api("/setup/actions", { method: "POST", body: { action } });
-      localStorage.setItem("penzhen.lastSetupJob", job.id);
-      renderSetupJob(job);
-      await pollSetupJob(job.id);
-    } catch (error) {
-      $("#setup-refresh-status").textContent = error.message;
-    } finally {
-      button.disabled = false;
-    }
+  function resolveSetupJobWaiters(jobId, job) {
+    const waiters = state.setupJobWaiters.get(jobId);
+    if (!waiters || !waiters.length) return;
+    state.setupJobWaiters.delete(jobId);
+    waiters.forEach((resolve) => {
+      try { resolve(job); } catch (_) { /* 调用方异常不影响其他等待者 */ }
+    });
+  }
+
+  function waitForSetupJob(job) {
+    if (!job || !job.id) return Promise.resolve(job);
+    if (!["queued", "running"].includes(job.state)) return Promise.resolve(job);
+    return new Promise((resolve) => {
+      const waiters = state.setupJobWaiters.get(job.id) || [];
+      waiters.push(resolve);
+      state.setupJobWaiters.set(job.id, waiters);
+      void pollSetupJob(job.id);
+    });
+  }
+
+  async function runSetupActionAndWait(action, params) {
+    const job = await startSetupAction(action, params, () => refreshSetup({ silent: true }));
+    return waitForSetupJob(job);
+  }
+
+  function trackSetupJob(job, onDone) {
+    if (!job || !job.id) return;
+    state.setupJobs.set(job.id, job);
+    if (!state.setupJobOrder.includes(job.id)) state.setupJobOrder.push(job.id);
+    if (onDone) state.setupJobCallbacks.set(job.id, onDone);
+    trimSetupJobs();
+    persistSetupJobs();
+    renderSetupJobs();
+    if (["queued", "running"].includes(job.state)) void pollSetupJob(job.id);
+  }
+
+  async function startSetupAction(action, params, onDone) {
+    const job = await api("/setup/actions", { method: "POST", body: { action, params: params || {} } });
+    trackSetupJob(job, onDone);
+    return job;
   }
 
   async function startAllSetup(button) {
     const status = $("#setup-refresh-status");
-    button.disabled = true;
+    state.setupBusy = true;
+    state.setupStatusEpoch += 1;
     try {
-      const steps = [["node", "install_node"], ["codex", "install_codex"],
-        ["publisher_env", "install_publisher_env"], ["publisher_service", "start_publisher_service"],
-        ["browser", "start_browser"]];
+      const report = await api("/setup/readiness");
+      state.setup = report;
+      if (typeof report.publisher_enabled === "boolean") {
+        state.settings = { ...(state.settings || {}), publisher_enabled: report.publisher_enabled };
+      }
+      renderSetup();
+      const enabled = publisherEnabled();
+      const components = Array.isArray(report.components) ? report.components : [];
+      const coreActions = [];
+      const skipped = [];
+      const failures = [];
+      const conflicts = [];
       const started = [];
-      for (const [component, action] of steps) {
-        const report = await api("/setup/readiness");
-        const state = (report.components || []).find((item) => item.id === component);
-        if (!state || state.ready) continue;
-        status.textContent = `正在按顺序处理：${state.title || component}…`;
-        const job = await api("/setup/actions", { method: "POST", body: { action } });
-        localStorage.setItem("penzhen.lastSetupJob", job.id);
-        renderSetupJob(job); started.push(job.id);
-        const done = await pollSetupJob(job.id);
-        if (done.state !== "succeeded") { status.textContent = `在“${job.label}”停止：${done.message}`; return; }
-        if (action === "install_node") {
-          status.textContent = "Node 已安装，需要重启笔阵服务后继续检查其余环境";
-          return;
+      components.forEach((component) => {
+        if (component.group !== "core" || component.ready || !component.action) return;
+        if (!coreActions.includes(component.action)) coreActions.push(component.action);
+      });
+      status.textContent = enabled
+        ? (coreActions.length ? `正在启动写作环境（${coreActions.length} 项）并依次装配发布工作台…` : "正在依次装配发布工作台…")
+        : (coreActions.length ? `正在启动写作环境（${coreActions.length} 项）…` : "正在检查写作环境…");
+      const coreResults = await Promise.allSettled(coreActions.map((action) => startSetupAction(action, {}, () => refreshSetup({ silent: true }))));
+      coreResults.forEach((result, index) => {
+        const action = coreActions[index];
+        if (result.status === "fulfilled") {
+          started.push(action);
+        } else if (result.reason?.code === "E_CONFLICT") {
+          conflicts.push(action);
+        } else {
+          failures.push(`${setupActionLabel(action)}：${result.reason?.message || "未知错误"}`);
         }
-        if (action === "install_publisher_env") {
-          status.textContent = "发布器环境已准备；下一项启动发布器时自动继续";
-        }
-      }
-      if (!started.length) {
-        const report = await api("/setup/readiness");
-        status.textContent = report.core_ready ? "核心环境已就绪，无需重复安装" : "当前没有可自动执行的缺失项；请按页面说明手动处理";
+      });
+      if (!enabled) {
+        skipped.push("未装配发布工作台，已跳过发布器、专用 Chrome 与作者端登录检查；需要时请在本页打开“装配发布工作台”");
       } else {
-        status.textContent = "已按依赖顺序处理完毕；请重新检查环境";
+        const chain = await runPublisherSetupChain();
+        started.push(...chain.started);
+        skipped.push(...chain.skipped);
+        failures.push(...chain.failures);
+        conflicts.push(...chain.conflicts);
       }
-      await refreshSetup();
+      const parts = [];
+      if (started.length) parts.push(`已启动 ${started.length} 个环境任务；写作缺失项并行执行，发布器链路按顺序等待完成，任务行会显示进度`);
+      if (conflicts.length) parts.push(`${conflicts.length} 个因同一资源已有任务未启动：${conflicts.map(setupActionLabel).join("、")}；请等对应任务结束后再点一次`);
+      if (failures.length) parts.push(`失败：${failures.join("；")}`);
+      if (skipped.length) parts.push(`未启动：${skipped.join("；")}`);
+      if (!parts.length) {
+        parts.push(enabled && report.platform_ready ? "全部环境已就绪，无需重复安装"
+          : report.core_ready ? "核心环境已就绪，无需重复安装" : "当前没有可自动执行的缺失项；请按页面说明手动处理");
+      }
+      status.textContent = parts.join("。");
+      if (conflicts.length) {
+        void showAppDialog(`以下环境动作与正在运行的任务使用同一资源，后端已拒绝重复启动：\n${conflicts.map((action) => `· ${setupActionLabel(action)}`).join("\n")}\n\n请等对应任务结束后再点“一键启动缺失环境”。`, "部分环境任务未启动");
+      }
     } catch (error) {
       status.textContent = `一键启动失败：${error.message}`;
-    } finally { button.disabled = false; }
+    } finally {
+      state.setupBusy = false;
+    }
   }
 
-  async function restoreLastSetupJob() {
-    const jobId = localStorage.getItem("penzhen.lastSetupJob");
-    if (!jobId) return;
+  async function runPublisherSetupChain() {
+    const started = [];
+    const skipped = [];
+    const failures = [];
+    const conflicts = [];
+    const attempted = new Set();
+    let report = state.setup;
+    for (let step = 0; step < 8; step += 1) {
+      const components = Array.isArray(report?.components) ? report.components : [];
+      const find = (id) => components.find((component) => component.id === id);
+      const repo = find("publisher_repo");
+      const env = find("publisher_env");
+      const service = find("publisher_service");
+      const browser = find("browser");
+      const login = find("login");
+      let action = "";
+      let params = {};
+      if (repo && !repo.ready) {
+        action = "download_publisher";
+      } else if (env && !env.ready) {
+        action = "install_publisher_env";
+      } else if (service && !service.ready) {
+        if (!(state.activeBookId && state.bookDetail)) {
+          skipped.push("启动发布器（需先在书桌选择当前书，发布器只共享当前书目录）");
+          skipped.push("专用 Chrome 与作者端登录检查（需先启动发布器）");
+          break;
+        }
+        action = "start_publisher_service";
+        params = { book_id: state.activeBookId, book_dir: state.bookDetail.book.directory };
+      } else if (browser && !browser.ready) {
+        if (!service || !service.ready) {
+          skipped.push("专用 Chrome（需先启动发布器）");
+          break;
+        }
+        action = "start_browser";
+      } else if (login && !login.ready) {
+        if (!service || !service.ready) {
+          skipped.push("作者端登录检查（需先启动发布器）");
+          break;
+        }
+        if (!browser || !browser.ready) {
+          skipped.push("作者端登录检查（需先启动专用 Chrome）");
+          break;
+        }
+        action = "check_login";
+      } else {
+        break;
+      }
+      if (attempted.has(action)) {
+        skipped.push(`${setupActionLabel(action)} 已执行但检查仍未就绪，请刷新后按卡片说明手动处理`);
+        break;
+      }
+      attempted.add(action);
+      try {
+        const finished = await runSetupActionAndWait(action, params);
+        started.push(action);
+        if (!finished || finished.state !== "succeeded") {
+          failures.push(`${setupActionLabel(action)}：${finished?.message || setupStateNames[finished?.state] || "未完成"}`);
+          break;
+        }
+      } catch (error) {
+        if (error?.code === "E_CONFLICT") {
+          conflicts.push(action);
+          break;
+        }
+        failures.push(`${setupActionLabel(action)}：${error?.message || "未知错误"}`);
+        break;
+      }
+      report = await api("/setup/readiness");
+      state.setup = report;
+      renderSetup();
+    }
+    return { started, skipped, failures, conflicts };
+  }
+
+  async function restoreLastSetupJobs() {
+    let ids = [];
     try {
-      const job = await api(`/setup/jobs/${encodeURIComponent(jobId)}`);
-      renderSetupJob(job);
-      if (["queued", "running"].includes(job.state)) await pollSetupJob(job.id);
-    } catch (_) { localStorage.removeItem("penzhen.lastSetupJob"); }
+      const stored = JSON.parse(localStorage.getItem("penzhen.setupJobs") || "[]");
+      if (Array.isArray(stored)) ids = stored.filter((id) => typeof id === "string");
+    } catch (_) { ids = []; }
+    const legacy = localStorage.getItem("penzhen.lastSetupJob");
+    if (legacy && !ids.includes(legacy)) ids.push(legacy);
+    let restored = 0;
+    for (const id of ids.slice(-10)) {
+      try {
+        const job = await api(`/setup/jobs/${encodeURIComponent(id)}`);
+        trackSetupJob(job, () => refreshSetup({ silent: true }));
+        restored += 1;
+      } catch (_) { /* 过期或重启后的旧任务直接忽略 */ }
+    }
+    if (!restored) {
+      try { localStorage.removeItem("penzhen.setupJobs"); } catch (_) { /* ignore */ }
+    }
+    renderSetupJobs();
+    persistSetupJobs();
   }
 
-  function renderSetupCard(component, info) {
+  function renderSetupCard(component, info, { showActions = true } = {}) {
     const card = node("article", `setup-item ${component.ready ? "ready" : "blocked"}`);
     const head = node("div", "setup-item-head");
     head.append(node("h4", "", component.title), node("span", "setup-badge", component.ready ? "就绪" : "未就绪"));
     card.append(head, node("p", "setup-detail", component.detail), node("p", "setup-why", component.why || ""));
-    if (component.action) {
+    if (showActions && component.action) {
       const button = node("button", "primary-button", info.actions[component.action] || component.action);
       button.type = "button";
-      button.addEventListener("click", () => runExclusive(button, () => startSetupAction(component.action, button)));
+      button.addEventListener("click", () => runExclusive(button, async () => {
+        $("#setup-refresh-status").textContent = "";
+        if (component.action === "start_publisher_service" && !(state.activeBookId && state.bookDetail)) {
+          $("#setup-refresh-status").textContent = "启动发布器前请先在书桌选择当前书：发布器只共享当前书目录。";
+          return;
+        }
+        const params = component.action === "start_publisher_service"
+          ? { book_id: state.activeBookId, book_dir: state.bookDetail.book.directory } : {};
+        try {
+          await startSetupAction(component.action, params, () => refreshSetup({ silent: true }));
+        } catch (error) {
+          $("#setup-refresh-status").textContent = setupActionError(error);
+        }
+      }));
       card.append(button);
     }
     return card;
   }
 
+  function renderPublisherToggle() {
+    const input = $("#publisher-toggle");
+    if (!input) return;
+    const enabled = publisherEnabled();
+    if (!state.settingsBusy) input.checked = enabled;
+    const status = $("#publisher-toggle-status");
+    if (status && !state.settingsBusy) {
+      status.textContent = (enabled
+        ? "已装配发布工作台（仅控制侧）；点击“一键启动缺失环境”或“检查作者端环境”后才会检查/启动发布器。"
+        : "已关闭发布工作台；一键启动只处理写作环境。") + (state.publisherStopNote || "");
+      status.className = "form-status" + (enabled ? " ok" : "");
+    }
+    const offNote = $("#setup-platform-off-note");
+    if (offNote) offNote.hidden = enabled;
+    if (state.setup) renderSetupColumns();
+    updateNavActivity();
+  }
+
+  async function onPublisherToggle(event) {
+    const input = event.currentTarget;
+    const desired = input.checked;
+    const status = $("#publisher-toggle-status");
+    if (state.settingsBusy) { input.checked = !desired; return; }
+    state.settingsBusy = true;
+    input.disabled = true;
+    if (status) {
+      status.textContent = desired ? "正在保存发布工作台设置…" : "正在关闭发布工作台…";
+      status.className = "form-status";
+    }
+    try {
+      const result = await api("/settings/publisher", { method: "POST", body: { enabled: desired } });
+      state.settingsEpoch += 1;
+      state.settings = { ...(state.settings || {}), publisher_enabled: Boolean(result.publisher_enabled) };
+      state.publisherStopNote = result.stop?.stopped ? "发布器已停止。" : "";
+      input.checked = Boolean(result.publisher_enabled);
+      if (!result.publisher_enabled) {
+        state.publisherInfo = null;
+        resetPublisherSetupState();
+      }
+      renderPublisherToggle();
+      if (state.setup) renderSetup();
+      try { renderRelease(); } catch (_) { /* 发布页刷新失败不影响装配状态 */ }
+      if (status) {
+        status.textContent = (result.publisher_enabled
+          ? "已装配发布工作台（仅控制侧）；点击“一键启动缺失环境”或“检查作者端环境”后才会检查/启动发布器。"
+          : "已关闭发布工作台；一键启动只处理写作环境。") + (state.publisherStopNote || "");
+        status.className = "form-status" + (result.publisher_enabled ? " ok" : "");
+      }
+    } catch (error) {
+      input.checked = !desired;
+      if (status) {
+        status.textContent = desired ? `保存失败：${error.message}` : `关闭失败：${error.message}`;
+        status.className = "form-status error";
+      }
+      if (!desired) {
+        void showAppDialog(`发布工作台未能关闭：${error.message}\n\n如果发布器有进行中的平台任务，请先等待或处理完任务后再关闭。`, "关闭发布工作台失败");
+      }
+      if (state.setup) renderSetup();
+      try { renderRelease(); } catch (_) { /* 发布页刷新失败不影响错误提示 */ }
+    } finally {
+      state.settingsBusy = false;
+      input.disabled = false;
+    }
+  }
+
+  async function checkAuthorEnv(button) {
+    const status = $("#setup-refresh-status");
+    try {
+      const report = await api("/setup/readiness");
+      state.setup = report;
+      if (typeof report.publisher_enabled === "boolean") {
+        state.settings = { ...(state.settings || {}), publisher_enabled: report.publisher_enabled };
+      }
+      renderSetup();
+      if (!publisherEnabled()) {
+        status.textContent = "未装配发布工作台：请先打开“装配发布工作台”，再启动发布器与专用 Chrome，然后检查作者端环境。";
+        return;
+      }
+      const components = Array.isArray(report.components) ? report.components : [];
+      const service = components.find((component) => component.id === "publisher_service");
+      const browser = components.find((component) => component.id === "browser");
+      if (!service || !service.ready) {
+        status.textContent = "发布器服务尚未就绪：请先启动发布器（需在书桌选择当前书），再检查作者端环境。";
+        return;
+      }
+      if (!browser || !browser.ready) {
+        status.textContent = "专用 Chrome 尚未连接：请先启动专用 Chrome，再检查作者端环境。";
+        return;
+      }
+      status.textContent = "正在检查作者端登录状态…";
+      const finished = await runSetupActionAndWait("check_login", {});
+      if (finished && finished.state === "succeeded") {
+        status.textContent = `作者端环境检查完成：${finished.message || "登录有效"}`;
+      } else {
+        status.textContent = `作者端环境检查未通过：${finished?.message || "请查看环境任务"}`;
+      }
+    } catch (error) {
+      status.textContent = setupActionError(error);
+    }
+  }
+
+  function renderSetupColumns() {
+    const info = state.setup;
+    if (!info) return;
+    const enabled = publisherEnabled();
+    const components = (info.components || []).filter((component) => component.group === "core" || enabled);
+    const done = components.filter((component) => component.ready);
+    const pending = components.filter((component) => !component.ready);
+    const doneList = $("#setup-done-list");
+    const pendingList = $("#setup-pending-list");
+    const doneToggle = $("#setup-done-toggle");
+    const doneCount = $("#setup-done-count");
+    const pendingCount = $("#setup-pending-count");
+    const pendingEmpty = $("#setup-pending-empty");
+    if (!doneList || !pendingList) return;
+    doneList.replaceChildren();
+    pendingList.replaceChildren();
+    const collapsible = done.length > 2;
+    const expanded = collapsible && state.setupDoneExpanded;
+    const visibleDone = collapsible && !expanded ? done.slice(0, 2) : done;
+    visibleDone.forEach((component) => doneList.append(renderSetupCard(component, info, { showActions: false })));
+    pending.forEach((component) => pendingList.append(renderSetupCard(component, info)));
+    if (doneCount) {
+      doneCount.textContent = collapsible
+        ? `共 ${done.length} 项 · ${expanded ? "已展开全部" : "默认显示 2 项"}`
+        : `共 ${done.length} 项`;
+    }
+    if (doneToggle) {
+      doneToggle.hidden = !collapsible;
+      doneToggle.textContent = expanded ? "收起其余项" : `展开其余 ${done.length - 2} 项`;
+    }
+    if (pendingCount) pendingCount.textContent = `共 ${pending.length} 项`;
+    if (pendingEmpty) pendingEmpty.hidden = pending.length > 0;
+  }
+
   function renderSetup() {
     const info = state.setup;
     if (!info) return;
-    $("#setup-headline").textContent = info.platform_ready ? "全部环境就绪" : info.core_ready ? "写作环境已就绪，平台发布环境待准备" : "核心写作环境尚未就绪";
-    $("#setup-message").textContent = info.message;
-    $("#setup-summary").classList.toggle("ready", info.platform_ready);
-    const core = $("#setup-core");
-    const platform = $("#setup-platform");
+    const enabled = publisherEnabled();
+    renderPublisherToggle();
+    if (enabled) {
+      $("#setup-headline").textContent = info.platform_ready ? "全部环境就绪" : info.core_ready ? "写作环境已就绪，平台发布环境待准备" : "核心写作环境尚未就绪";
+      $("#setup-message").textContent = info.message;
+    } else {
+      $("#setup-headline").textContent = info.core_ready ? "写作环境已就绪" : "核心写作环境尚未就绪";
+      $("#setup-message").textContent = info.core_ready
+        ? "发布工作台未装配：一键启动只处理写作环境；需要开书/发布时，再打开“装配发布工作台”。"
+        : "发布工作台未装配：一键启动只处理写作环境；请先补齐核心写作环境。";
+    }
+    $("#setup-summary").classList.toggle("ready", enabled ? info.platform_ready : info.core_ready);
     const modules = $("#setup-modules");
-    core.replaceChildren();
-    platform.replaceChildren();
     modules.replaceChildren();
-    info.components.filter((c) => c.group === "core").forEach((c) => core.append(renderSetupCard(c, info)));
-    info.components.filter((c) => c.group !== "core").forEach((c) => platform.append(renderSetupCard(c, info)));
+    renderSetupColumns();
     (info.modules || []).forEach((module) => {
       const card = node("article", `setup-item ${module.ready ? "ready" : "blocked"}`);
       const head = node("div", "setup-item-head");
@@ -1803,17 +3839,27 @@
     }
   }
 
-  async function refreshSetup() {
+  async function refreshSetup({ silent = false } = {}) {
     if (state.setupRefreshing) return;
     state.setupRefreshing = true;
+    const epoch = state.settingsEpoch;
+    const statusEpoch = state.setupStatusEpoch;
     const status = $("#setup-refresh-status");
-    status.textContent = "检查中…";
+    if (!silent && !state.setupBusy && statusEpoch === state.setupStatusEpoch) status.textContent = "检查中…";
     try {
-      state.setup = await api("/setup/readiness");
+      const [setup, settings] = await Promise.all([
+        api("/setup/readiness"),
+        api("/settings").catch(() => null),
+      ]);
+      state.setup = setup;
+      if (epoch === state.settingsEpoch) {
+        if (settings) state.settings = settings;
+        else if (typeof setup.publisher_enabled === "boolean") state.settings = { ...(state.settings || {}), publisher_enabled: setup.publisher_enabled };
+      }
       renderSetup();
-      status.textContent = `已检查 · ${new Date().toLocaleTimeString()}`;
+      if (!silent && !state.setupBusy && statusEpoch === state.setupStatusEpoch) status.textContent = `已检查 · ${new Date().toLocaleTimeString()}`;
     } catch (error) {
-      status.textContent = `检查失败：${error.message}`;
+      if (!silent && !state.setupBusy && statusEpoch === state.setupStatusEpoch) status.textContent = `检查失败：${error.message}`;
       $("#setup-headline").textContent = "无法读取环境状态";
       $("#setup-message").textContent = error.message;
     } finally {
@@ -1834,7 +3880,7 @@
       });
       $("#setup-api-key").value = "";
       status.textContent = `已保存：${result.model}${result.api_key_updated ? "（密钥已更新）" : ""}`;
-      await refreshSetup();
+      await refreshSetup({ silent: true });
     } catch (error) {
       status.textContent = `保存失败：${error.message}`;
     }
@@ -1897,6 +3943,11 @@
       state.overview = overview;
       state.capabilities = capabilities;
       state.errorCatalog = catalog.entries || [];
+      try {
+        state.settings = await api("/settings");
+      } catch (_) {
+        state.settings = null;
+      }
       if (capabilities.role === "guest") {
         document.body.classList.add("remote-mode");
         $$(".nav-item").forEach((button) => {
@@ -1913,6 +3964,7 @@
     renderHealth();
     renderOverview();
     renderPhases();
+    renderPublisherToggle();
   }
 
   $$(".nav-item").forEach((button) => button.addEventListener("click", () => {
@@ -1928,17 +3980,64 @@
   $("#choose-book-parent").addEventListener("click", (event) => runExclusive(event.currentTarget, chooseBookParent));
   $("#new-book-folder").addEventListener("input", updateWorkspacePreview);
   $("#refresh-setup").addEventListener("click", refreshSetup);
-  $("#setup-job-cancel").addEventListener("click", async () => {
-    if (!state.setupJobId) return;
-    try {
-      renderSetupJob(await api(`/setup/jobs/${state.setupJobId}/cancel`, { method: "POST", body: {} }));
-    } catch (error) { $("#setup-refresh-status").textContent = `终止失败：${error.message}`; }
-  });
   $("#start-all-setup").addEventListener("click", (event) => runExclusive(event.currentTarget, () => startAllSetup(event.currentTarget)));
   $("#save-model-config").addEventListener("click", (event) => runExclusive(event.currentTarget, saveModelGateway));
   $("#fetch-model-list").addEventListener("click", (event) => runExclusive(event.currentTarget, fetchModelList));
   $("#refresh-metrics").addEventListener("click", loadMetrics);
-  $("#market-generate").addEventListener("click", generateMarketReport);
+  $("#documents-refresh").addEventListener("click", (event) => runExclusive(event.currentTarget, refreshDocuments));
+  $("#doc-save").addEventListener("click", (event) => runExclusive(event.currentTarget, saveDocument));
+  $("#doc-cancel").addEventListener("click", cancelDocumentEdit);
+  $("#doc-impact-preview").addEventListener("click", (event) => runExclusive(event.currentTarget, previewDocumentImpact));
+  $("#doc-content").addEventListener("input", updateDocDirtyBadge);
+  $("#review-revision-open").addEventListener("click", () => {
+    $("#review-revision-form").hidden = false;
+    $("#review-revision-input").focus();
+  });
+  $("#review-revision-cancel").addEventListener("click", () => {
+    $("#review-revision-form").hidden = true;
+    $("#review-revision-status").textContent = "";
+  });
+  $("#review-revision-submit").addEventListener("click", (event) => runExclusive(event.currentTarget, async () => {
+    const status = $("#review-revision-status");
+    try {
+      const id = state.reviewRunId;
+      if (!id) throw new Error("请先从运行历史打开一份已通过的正文批次");
+      const instructions = $("#review-revision-input").value.trim();
+      if (!instructions) throw new Error("请填写返修要求");
+      const run = await api(`/writing-runs/${id}/revise`, { method: "POST", body: { instructions } });
+      setStatus(status, `返修任务 ${run.id} 已排队（${run.status}）`, "ok");
+      $("#review-revision-input").value = "";
+      $("#review-revision-form").hidden = true;
+      await refreshDetail();
+      showView("writing");
+      await executeAndWait(run.id);
+    } catch (error) {
+      setStatus(status, `返修未成功：${error.message}`, "error");
+    }
+  }));
+  $("#global-review-start").addEventListener("click", (event) => runExclusive(event.currentTarget, async () => {
+    try { await startGlobalReview(); } catch (error) { setGlobalReviewMessage(`发起全局审稿失败：${error.message}`, "error"); }
+  }));
+  $("#supervisor-start").addEventListener("click", (event) => runExclusive(event.currentTarget, async () => {
+    try { await startSupervisor(); } catch (error) { setSupervisorMessage(`启动监督失败：${error.message}`, "error"); }
+  }));
+  $("#log-refresh").addEventListener("click", loadLogs);
+  $("#log-level").addEventListener("change", loadLogs);
+  $("#log-event").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); loadLogs(); }
+  });
+  $("#market-kind").addEventListener("change", (event) => setMarketKind(event.currentTarget.value));
+  $("#market-generate-market").addEventListener("click", () => { void generateMarketJob(); });
+  $("#market-generate-platform").addEventListener("click", () => { void generateMarketJob(); });
+  $("#market-workers").addEventListener("change", onMarketResourceChange);
+  $("#market-collector-mode").addEventListener("change", onMarketResourceChange);
+  $("#publisher-toggle").addEventListener("change", (event) => { void onPublisherToggle(event); });
+  $("#setup-done-toggle").addEventListener("click", () => {
+    state.setupDoneExpanded = !state.setupDoneExpanded;
+    renderSetupColumns();
+  });
+  $("#check-author-env").addEventListener("click", (event) => runExclusive(event.currentTarget, () => checkAuthorEnv(event.currentTarget)));
+  $("#publisher-disabled-go-setup").addEventListener("click", () => showView("setup"));
   $("#back-to-desk").addEventListener("click", () => runExclusive($("#back-to-desk"), async () => {
     if (document.querySelector(".view.active")?.dataset.panel === "review") {
       state.reviewRunId = ""; state.reviewBundle = null; state.reviewShowAll = false; renderReview();
@@ -1961,13 +4060,24 @@
     const el = event.currentTarget;
     consolePinned = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
   });
-  $("#task-console-stop").addEventListener("click", async () => {
+  $("#task-console-stop").addEventListener("click", () => {
     if (consoleState.kind !== "writing" || !consoleState.id) return;
-    const button = $("#task-console-stop"); button.disabled = true;
-    try {
-      await api(`/writing-runs/${consoleState.id}/cancel`, { method: "POST", body: {} });
-      setConsoleStatus("正在终止任务并清理子进程…");
-    } catch (error) { showWritingError(error.message); button.disabled = false; }
+    const button = $("#task-console-stop");
+    if (button.disabled) return;
+    const runId = consoleState.id;
+    showDecisionDialog("终止任务会结束整棵进程树，并把本次运行标记为已取消；已生成的内容不会自动回滚。", {
+      title: "确认终止任务",
+      primaryLabel: "确认终止",
+      secondaryLabel: "继续等待",
+      onPrimary: async () => {
+        if (consoleState.kind !== "writing" || consoleState.id !== runId) return;
+        button.disabled = true;
+        try {
+          await api(`/writing-runs/${runId}/cancel`, { method: "POST", body: {} });
+          setConsoleStatus("正在终止任务并清理子进程…");
+        } catch (error) { showWritingError(error.message); button.disabled = false; }
+      },
+    });
   });
   $("#app-dialog-ok").addEventListener("click", () => {
     const handler = dialogPrimaryHandler; closeAppDialog(); if (handler) handler();
@@ -2060,6 +4170,33 @@
     editingQuoteToken.textContent = inlineQuotePreview(text); autoGrowReviewNote(); closeQuoteEditor();
   });
   $("#quote-edit-cancel").addEventListener("click", closeQuoteEditor);
+  $("#ai-final-close").addEventListener("click", closeAiFinalDialog);
+  $("#ai-final-dialog").addEventListener("click", (event) => {
+    if (event.target === event.currentTarget) closeAiFinalDialog();
+  });
+  $("#book-rename-cancel").addEventListener("click", closeBookRenameDialog);
+  $("#book-rename-save").addEventListener("click", saveBookRename);
+  $("#book-rename-dialog").addEventListener("click", (event) => {
+    if (event.target === event.currentTarget) closeBookRenameDialog();
+  });
+  ["#book-rename-title-input", "#book-rename-folder-input"].forEach((selector) => {
+    $(selector).addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        saveBookRename();
+      }
+    });
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    if (!$("#ai-final-dialog").hidden) {
+      event.preventDefault();
+      closeAiFinalDialog();
+    } else if (!$("#book-rename-dialog").hidden) {
+      event.preventDefault();
+      closeBookRenameDialog();
+    }
+  });
   document.addEventListener("selectionchange", () => {
     const note = $("#review-note"); if (!note || document.activeElement !== note) return;
     const selection = window.getSelection(); if (selection && selection.rangeCount && note.contains(selection.anchorNode)) reviewCaretRange = selection.getRangeAt(0).cloneRange();
@@ -2093,6 +4230,8 @@
     } finally { applyingRoute = false; }
   }
   load().then(() => { if (state.health) applyRouteFromHash(); });
-  refreshSetup();
-  restoreLastSetupJob();
+  refreshSetup({ silent: true });
+  restoreLastSetupJobs();
+  updateNavActivity();
+  setInterval(updateNavActivity, 1500);
 })();

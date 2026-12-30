@@ -1,13 +1,10 @@
 # 笔阵 · 多 Agent 小说工场 —— 项目架构
 
-> 版本 v1.4(2026-12-21)
-> 一句话:用「配置驱动的状态机 + codex exec 无头会话 + SQLite 状态库」编排作者、读者、审稿人与辅助 Agent,把长篇小说生产拆成可观测、可审批、可回滚的流水线。
-> 选型说明:凡标注【默认】的决策(队列/修订角色/前端路线)为推荐方案,已按此落笔;如需调整只改对应小节。
+> 版本 v1.4(2026-12-21)，**历史 M0/旧市场设计基线**。
 >
-> **实现状态提示(2026-12-21 核对)**:本文是设计基线,实现已在「市场情报」方向大幅超前、在「创作流水线」方向尚未跟上。
-> 平台雷达已于 2026-12-21 与 oh-story 融合(规范/采集/聚合来自本机 skill 联接,模型分析硬禁网,同日快照复用,L1/L2/L3 分层;详见 README「平台雷达 × oh-story 融合」)。
-> §1.1 文件树、§6.3 API 表、§7 里程碑已按仓库实况更新;§2–§5 的设计(状态转移、数据模型、配置体系)仍以本文为准。
-> 尚未实现的部分在正文中标注【未实现】。当前真实完成度见 `README.md` 的「当前状态」。
+> **当前生产主线已迁移到 `pipeline/`**：开书建议、固定技能写作、Gate、版本化设定/大纲、返修、全局审稿、监督续写、发布资料与发布器桥接均在新流水线。当前架构见 [docs/development/ARCHITECTURE.md](docs/development/ARCHITECTURE.md)，运行见 [docs/development/RUNBOOK.md](docs/development/RUNBOOK.md)，真实状态见 [docs/development/IMPLEMENTATION_STATUS.md](docs/development/IMPLEMENTATION_STATUS.md)。
+>
+> 本文保留旧 M0 状态机、旧市场模块与历史设计说明，不再作为新流水线实现依据；旧 `worker/`、`orchestrator/`、`db/ui-demo.db` 不是生产事实来源。
 
 ---
 

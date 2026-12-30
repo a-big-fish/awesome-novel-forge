@@ -23,9 +23,9 @@ class PipelineStoreTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_schema_initializes_idempotently_and_is_separate_from_demo_db(self):
-        self.assertEqual(self.store.schema_version(), 12)
+        self.assertEqual(self.store.schema_version(), 16)
         self.store.initialize()
-        self.assertEqual(self.store.schema_version(), 12)
+        self.assertEqual(self.store.schema_version(), 16)
         with self.store.transaction() as db:
             names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         for name in (
@@ -126,8 +126,10 @@ class ContinueAuthorizationTests(unittest.TestCase):
         self.assertFalse(auth["conditions"]["platform_actions_allowed"])
         self.assertEqual(auth["approved_count"], 0)
         self.assertFalse(auth["exhausted"])
+        # 2026-12-25 起创作不设十章硬上限；授权上限只防误用，发布资料才检查前 10 章。
+        self.assertEqual(self.grant("grant-large", max_total_chapters=1000)["max_total_chapters"], 1000)
         with self.assertRaises(ValidationError):
-            self.grant("grant-too-many", max_total_chapters=11)
+            self.grant("grant-too-many", max_total_chapters=1001)
         with self.assertRaises(ValidationError):
             self.service.grant(book_id=self.book["id"], granted_by="author", delegate="author", request_id="same")
 

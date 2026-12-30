@@ -2,6 +2,8 @@
 
 适用基线：[PRD v4.0](../pipeline/PRD_INVESTIGATE_WRITE_PUBLISH_REVIEW.md)、[WBS](../pipeline/WBS_MVP.md)；当前状态见 [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md)。
 
+文档总入口见 [docs/README.md](../README.md)；运行/排障见 [RUNBOOK.md](RUNBOOK.md)，当前架构见 [ARCHITECTURE.md](ARCHITECTURE.md)，测试见 [TESTING.md](TESTING.md)，API 见 [API_REFERENCE.md](API_REFERENCE.md)。
+
 ## 1. 目录规范
 
 ### 本仓库
@@ -45,6 +47,9 @@ pipeline.status / server（只读外壳）
 - `PublisherGateway` 现在只有契约和内存假实现；P4 才做真实 HTTP 适配和发布器自动封面/完本开书。假能力的 `name/note` 必须继续标明 fake。
 - 新模块只使用 Python 标准库，测试用 `unittest`/已有 `.venv` 的 pytest；不往生产代码引入 Playwright/React 等依赖。
 - 数据流单向：源文件/平台事实 → 适配器事实 → Gate/版本 → 作者/授权决定 → 命令。UI 不可写权威账本。
+- 2026-12-25 新增本地模块：`documents`（版本化设定/大纲）、`book_locks`（书级租约锁）、`global_review`（整书只读审稿）、`supervisor`（有界自动续批）、`publisher_setup`（发布器安装/运行/当前书共享）、`observability`（脱敏 JSONL 日志与性能检测点）。它们只依赖 `store/errors` 或既有服务，不反向依赖 `server`/UI。
+- 2026-12-30 新增 `book_admin`（书名/文件夹安全重命名与路径同步）、`settings`（发布工作台装配开关）、`market_workbench`（原生市场工作台适配器）。
+- 市场工作台原生融合例外：`pipeline/market_workbench.py` 可只读复用旧 `market/` 与 `worker.market_runner`/`worker.original_market_runner`，但不得修改旧模块；旧 8642 服务不再是新 UI 的运行依赖。`pipeline/settings.py` 保存发布工作台装配开关。
 
 ## 3. 数据与命令约定
 

@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from .codex_runtime import DEFAULT_CONFIG, load_codex_runtime
 from .errors import ConflictError, NotFoundError, ValidationError
 from .publisher_http import HttpPublisherGateway
+from .publisher_setup import GITHUB_URL, PublisherInstaller, PublisherRuntime
 from .process_utils import terminate_process_tree
 from .store import ROOT, now
 
@@ -27,6 +28,18 @@ MIN_NODE_MAJOR = 18
 CODEX_PACKAGE = os.environ.get("PEN_CODEX_NPM_SPEC", "@openai/codex@0.177.3")
 SETUP_EXECUTOR = "环境配置"
 _setup_context = threading.local()
+
+# 环境任务资源组：同组互斥，不同组可并行；未列出的动作以动作名自身为资源。
+RESOURCE_GROUPS = {
+    "install_node": "node",
+    "install_codex": "node",
+    "download_publisher": "publisher_repo",
+    "install_publisher_env": "publisher_repo",
+    "start_publisher_service": "publisher_process",
+    "stop_publisher_service": "publisher_process",
+    "start_browser": "browser",
+    "check_login": "browser",
+}
 
 
 class SetupCancelled(Exception):
@@ -68,20 +81,41 @@ def _tail(text: str, limit: int = 1600) -> str:
 class EnvironmentService:
     def __init__(self, *, root: Path | None = None, publisher_dir: Path | None = None,
                  publisher_url: str = "http://127.0.0.1:8770", cdp_url: str = "http://127.0.0.1:9222",
-                 config_path: Path | None = None):
+                 config_path: Path | None = None, publisher_installer=None, publisher_runtime=None):
         self.root = Path(root or ROOT)
         self.publisher_dir = Path(publisher_dir or os.environ.get("FANQIE_PUBLISHER_DIR") or self.root.parent / "fanqie-auto-publish")
         self.publisher_url = publisher_url.rstrip("/")
         self.cdp_url = cdp_url.rstrip("/")
         self.config_path = Path(os.environ.get("PEN_PIPELINE_MODEL_CONFIG") or config_path or DEFAULT_CONFIG)
+        self.publisher_installer = publisher_installer or PublisherInstaller(self.root, self.publisher_dir)
+        self.publisher_runtime = publisher_runtime or PublisherRuntime(self.root, self.publisher_dir)
+        self._component_cache: dict[str, tuple[float, Any]] = {}
+        self._component_cache_lock = threading.Lock()
         self.actions = {
             "install_node": "安装 Node.js LTS（winget）",
             "install_codex": f"安装 Codex CLI（{CODEX_PACKAGE}）",
+            "download_publisher": "下载发布器仓库（GitHub）",
             "install_publisher_env": "初始化发布器 Python 环境",
             "start_publisher_service": "启动发布器工作台（8770）",
+            "stop_publisher_service": "停止发布器工作台",
             "start_browser": "启动专用 Chrome（9222）",
             "check_login": "检查发布器登录状态",
         }
+
+    def _cached_component(self, key: str, ttl: float, builder):
+        current = time.monotonic()
+        with self._component_cache_lock:
+            cached = self._component_cache.get(key)
+            if cached is not None and current - cached[0] < ttl:
+                return cached[1]
+        value = builder()
+        with self._component_cache_lock:
+            self._component_cache[key] = (current, value)
+        return value
+
+    def invalidate_readiness_cache(self) -> None:
+        with self._component_cache_lock:
+            self._component_cache.clear()
 
     def _python_component(self) -> dict[str, Any]:
         good = sys.version_info >= (3, 11)
@@ -149,7 +183,30 @@ class EnvironmentService:
         return {"id": "skill", "title": "固定个人写作技能", "group": "core", "ready": ready, "detail": detail,
                 "action": None, "blocking": not ready, "why": "随仓库提供，不下载、不自动跟随上游；损坏时请恢复固定快照。"}
 
+    def _publisher_repo_component(self) -> dict[str, Any]:
+        try:
+            status = self.publisher_installer.status()
+        except Exception as exc:
+            status = {"installed": False, "state": "unknown", "version": None,
+                      "github_url": GITHUB_URL, "detail": f"发布器状态检查失败：{exc}"}
+        installed = bool(status.get("installed"))
+        detail = (f"状态 {status.get('state')} · 版本 {status.get('version') or '未知'} · "
+                  f"GitHub {status.get('github_url') or GITHUB_URL}")
+        return {"id": "publisher_repo", "title": "发布器仓库", "group": "publisher", "ready": installed,
+                "detail": detail, "action": None if installed else "download_publisher",
+                "blocking": not installed,
+                "why": "发布工作台需要相邻发布器仓库；写作 Gate 不再依赖发布器解析器，未安装不影响写作。"}
+
     def _publisher_env_component(self) -> dict[str, Any]:
+        try:
+            installed = bool(self.publisher_installer.status().get("installed"))
+        except Exception:
+            installed = False
+        if not installed:
+            return {"id": "publisher_env", "title": "发布器项目及 Python 环境", "group": "publisher",
+                    "ready": False, "detail": "发布器仓库尚未下载；请先下载发布器仓库",
+                    "action": "download_publisher", "blocking": True,
+                    "why": "开书/发布需要发布器的 FastAPI、Playwright 依赖；写作 Gate 不再依赖发布器解析器。"}
         py = self.publisher_dir / ".venv" / "Scripts" / "python.exe"
         detail = f"项目目录 {self.publisher_dir} · venv {py}"
         good = py.is_file() and self.publisher_dir.is_dir()
@@ -160,11 +217,11 @@ class EnvironmentService:
                     good = False; detail = f"发布器依赖不完整：{_tail(r.stderr, 400)}"
                 else:
                     detail += " · parser / FastAPI / Playwright 依赖可导入"
-            except (OSError, subprocess.SubprocessError) as exc:
+            except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
                 good = False; detail = f"发布器依赖检查失败：{exc}"
         return {"id": "publisher_env", "title": "发布器项目及 Python 环境", "group": "publisher", "ready": good, "detail": detail,
                 "action": None if good else "install_publisher_env", "blocking": not good,
-                "why": "Gate 需要相邻发布器的解析器；开书/发布需它的 FastAPI、Playwright 依赖。"}
+                "why": "开书/发布需要发布器的 FastAPI、Playwright 依赖；写作 Gate 不再依赖发布器解析器。"}
 
     def _http_json(self, url: str, timeout: float = 1.2) -> dict[str, Any] | None:
         try:
@@ -172,6 +229,13 @@ class EnvironmentService:
                 return json.loads(response.read().decode("utf-8"))
         except Exception:
             return None
+
+    def _publisher_bootstrap_url(self, port: int) -> str:
+        """按实际端口构造健康检查地址，避免自定义端口仍探测 8770。"""
+        parsed = urlsplit(self.publisher_url)
+        scheme = parsed.scheme or "http"
+        host = parsed.hostname or "127.0.0.1"
+        return f"{scheme}://{host}:{int(port)}/api/bootstrap"
 
     def _platform_components(self) -> list[dict[str, Any]]:
         boot = self._http_json(self.publisher_url + "/api/bootstrap")
@@ -201,13 +265,19 @@ class EnvironmentService:
         return [service, browser, login]
 
     def readiness(self, snapshot) -> dict[str, Any]:
-        core_components = [self._python_component(), self._node_component(), self._codex_component(),
-                           self._model_component(), self._skill_component(snapshot)]
-        publisher_env = self._publisher_env_component()
-        components = core_components + [publisher_env]
+        core_components = [
+            self._python_component(),
+            self._cached_component("node", 30.0, self._node_component),
+            self._cached_component("codex", 30.0, self._codex_component),
+            self._model_component(),
+            self._cached_component("skill", 30.0, lambda: self._skill_component(snapshot)),
+        ]
+        publisher_repo = self._cached_component("publisher_repo", 5.0, self._publisher_repo_component)
+        publisher_env = self._cached_component("publisher_env", 30.0, self._publisher_env_component)
+        components = core_components + [publisher_repo, publisher_env]
         core_ready = all(c["ready"] for c in core_components)
         if publisher_env["ready"]:
-            components += self._platform_components()
+            components += self._cached_component("platform", 1.0, self._platform_components)
         else:
             components += [
                 {"id": "publisher_service", "title": "发布器本地工作台", "group": "platform", "ready": False,
@@ -328,30 +398,46 @@ class EnvironmentService:
 
 
 class SetupActionManager:
-    """单进程内的安装/启动任务；每项状态用于进度条，不改系统凭据/不处理登录验证码。"""
-    def __init__(self, environment: EnvironmentService, snapshot):
+    """单进程内的安装/启动任务；按资源组互斥，不同资源可并行，不改系统凭据/不处理登录验证码。"""
+    def __init__(self, environment: EnvironmentService, snapshot, *, logger=None, perf=None):
         self.environment, self.snapshot = environment, snapshot
+        self.logger, self.perf = logger, perf
         self.jobs: dict[str, dict[str, Any]] = {}
         self.keys: dict[str, str] = {}
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.processes: dict[str, subprocess.Popen] = {}
         self.cancel_events: dict[str, threading.Event] = {}
+
+    @staticmethod
+    def resource_for(action: str) -> str:
+        return RESOURCE_GROUPS.get(action, action)
 
     def get(self, job_id: str) -> dict[str, Any]:
         with self.lock:
             if job_id not in self.jobs: raise NotFoundError("环境任务不存在")
             return dict(self.jobs[job_id])
 
-    def start(self, action: str, *, request_id: str) -> dict[str, Any]:
+    def start(self, action: str, *, request_id: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         if action not in self.environment.actions: raise ValidationError("未知环境动作")
+        resource = self.resource_for(action)
+        payload = dict(params or {})
         with self.lock:
             previous = self.keys.get(request_id)
             if previous: return dict(self.jobs[previous])
-            active = next((j for j in self.jobs.values() if j["state"] in {"queued", "running"}), None)
-            if active: raise ConflictError(f"环境任务正在执行：{active['label']}；请等它结束后再操作，避免同时改环境")
+            active = next((j for j in self.jobs.values()
+                           if j["state"] in {"queued", "running"} and j.get("resource") == resource), None)
+            if active:
+                raise ConflictError(f"环境任务正在执行：{active['label']}；同一资源（{resource}）请等它结束后再操作")
             job_id = f"setup-{len(self.jobs) + 1}-{int(time.time() * 1000)}"
+            log_path = None
+            if resource in {"publisher_repo", "publisher_process"}:
+                root = getattr(self.environment, "root", None)
+                if root is not None:
+                    log_path = str(Path(root) / ".pipeline-runtime" / "setup-publisher.log")
             self.jobs[job_id] = {"id": job_id, "action": action, "label": self.environment.actions[action],
-                                 "state": "queued", "progress": 2, "message": "已排队", "log": "", "created_at": now()}
+                                 "state": "queued", "progress": 2, "message": "已排队", "log": "",
+                                 "created_at": now(), "resource": resource, "params": payload,
+                                 "request_id": request_id, "log_path": log_path}
             self.cancel_events[job_id] = threading.Event()
             self.keys[request_id] = job_id
         threading.Thread(target=self._run, args=(job_id,), daemon=True, name="penzhen-setup").start()
@@ -360,24 +446,68 @@ class SetupActionManager:
     def _update(self, job_id: str, **values: Any) -> None:
         with self.lock: self.jobs[job_id].update(values)
 
+    def _current_job(self) -> dict[str, Any]:
+        job_id = getattr(_setup_context, "job_id", None)
+        if not job_id: raise RuntimeError("环境任务上下文缺失")
+        with self.lock:
+            if job_id not in self.jobs: raise NotFoundError("环境任务不存在")
+            return self.jobs[job_id]
+
+    def _current_params(self) -> dict[str, Any]:
+        return dict(getattr(_setup_context, "params", None) or {})
+
+    def _log(self, level: str, event: str, **fields: Any) -> None:
+        if self.logger is None: return
+        try:
+            self.logger.log(level, event, **fields)
+        except Exception:
+            pass
+
     def _run(self, job_id: str) -> None:
-        action = self.jobs[job_id]["action"]
-        _setup_context.manager = self; _setup_context.job_id = job_id
+        with self.lock:
+            job = dict(self.jobs[job_id])
+        action = job["action"]
+        _setup_context.manager = self
+        _setup_context.job_id = job_id
+        _setup_context.params = dict(job.get("params") or {})
+        started = time.perf_counter()
+        final_state = "failed"
         try:
             self._update(job_id, state="running", progress=12, message="开始检查并执行…")
+            self._log("info", "setup.action.started", job_id=job_id, action=action,
+                      resource=job.get("resource"), request_id=job.get("request_id"))
             result = self._perform(action)
             self._update(job_id, state="succeeded", progress=100, message=result, finished_at=now())
+            final_state = "succeeded"
+            self._log("info", "setup.action.succeeded", job_id=job_id, action=action,
+                      resource=job.get("resource"), request_id=job.get("request_id"))
         except Exception as exc:
             if self.cancel_events[job_id].is_set() or isinstance(exc, SetupCancelled):
                 self._update(job_id, state="cancelled", progress=100, message="已终止；本任务启动的子进程树已清理", finished_at=now())
+                final_state = "cancelled"
+                self._log("warning", "setup.action.cancelled", job_id=job_id, action=action)
             else:
                 self._update(job_id, state="failed", progress=100, message=f"失败：{exc}", finished_at=now())
+                final_state = "failed"
+                self._log("error", "setup.action.failed", job_id=job_id, action=action,
+                          error=type(exc).__name__, detail=str(exc))
         finally:
             stuck = self.processes.pop(job_id, None)
             if stuck is not None and stuck.poll() is None:
                 terminate_process_tree(stuck)
-            try: del _setup_context.manager; del _setup_context.job_id
-            except AttributeError: pass
+            try:
+                self.environment.invalidate_readiness_cache()
+            except Exception:
+                pass
+            if self.perf is not None:
+                try:
+                    self.perf.record("setup.action", (time.perf_counter() - started) * 1000.0,
+                                     metadata={"action": action, "job_id": job_id, "state": final_state})
+                except Exception:
+                    pass
+            for name in ("manager", "job_id", "params"):
+                try: delattr(_setup_context, name)
+                except AttributeError: pass
 
     def cancel(self, job_id: str) -> dict[str, Any]:
         with self.lock:
@@ -394,56 +524,73 @@ class SetupActionManager:
 
     def _perform(self, action: str) -> str:
         env = self.environment
+        job = self._current_job()
+        job_id = job["id"]
+        params = self._current_params()
         if action == "install_node":
             winget = shutil.which("winget")
             if not winget: raise RuntimeError("未找到 winget；请从 nodejs.org 安装 Node.js 22 LTS")
-            self._update(self._find_job(action)["id"], progress=25, message="正在通过 winget 安装 Node.js LTS…")
+            self._update(job_id, progress=25, message="正在通过 winget 安装 Node.js LTS…")
             r = _run([winget, "install", "--id", "OpenJS.NodeJS.LTS", "--exact", "--silent", "--accept-package-agreements", "--accept-source-agreements"], timeout=900)
             if r.returncode != 0: raise RuntimeError(_tail(r.stderr or r.stdout, 800))
             return "安装命令已完成；请重启笔阵服务后刷新检查"
         if action == "install_codex":
             npm = shutil.which("npm.cmd") or shutil.which("npm")
             if not npm: raise RuntimeError("未找到 npm；请先安装 Node.js，再安装 Codex CLI")
-            self._find_job(action)["progress"] = 30; self._find_job(action)["message"] = "正在通过 npm 安装固定版本 Codex CLI…"
+            self._update(job_id, progress=30, message="正在通过 npm 安装固定版本 Codex CLI…")
             r = _run([npm, "install", "-g", CODEX_PACKAGE], timeout=600)
             if r.returncode != 0: raise RuntimeError(_tail(r.stderr or r.stdout, 800))
             return "Codex CLI 安装命令已完成；请刷新检查并核对版本"
+        if action == "download_publisher":
+            self._update(job_id, progress=25, message="正在下载发布器仓库（GitHub）…")
+            result = env.publisher_installer.download(
+                target_dir=params.get("target_dir"),
+                request_id=str(job.get("request_id") or job_id),
+            )
+            self._update(job_id, progress=90, message="发布器仓库下载完成")
+            return f"发布器仓库已下载到 {result.get('target_dir')}（{result.get('files')} 个文件）"
         if action == "install_publisher_env":
+            if not env.publisher_installer.status().get("installed"):
+                raise RuntimeError("发布器仓库尚未下载；请先执行“下载发布器仓库”")
             py = env.publisher_dir / ".venv" / "Scripts" / "python.exe"
-            self._find_job(action)["progress"] = 25; self._find_job(action)["message"] = "创建/复用相邻发布器虚拟环境…"
+            self._update(job_id, progress=25, message="创建/复用相邻发布器虚拟环境…")
             if not py.is_file():
                 r = _run([sys.executable, "-m", "venv", str(env.publisher_dir / ".venv")], cwd=env.publisher_dir, timeout=180)
                 if r.returncode != 0: raise RuntimeError(_tail(r.stderr or r.stdout, 800))
-            self._find_job(action)["progress"] = 65; self._find_job(action)["message"] = "正在安装发布器 Python 依赖（pip -e .）…"
+            self._update(job_id, progress=65, message="正在安装发布器 Python 依赖（pip -e .）…")
             r = _run([str(py), "-m", "pip", "install", "-e", "."], cwd=env.publisher_dir, timeout=900, env={**os.environ, "PYTHONUTF8": "1"})
             if r.returncode != 0: raise RuntimeError(_tail(r.stderr or r.stdout, 900))
             return "发布器 Python 环境初始化完成"
         if action == "start_publisher_service":
-            if env._http_json(env.publisher_url + "/api/bootstrap"): return "发布器已在运行"
-            py = env.publisher_dir / ".venv" / "Scripts" / "python.exe"
-            if not py.is_file(): raise RuntimeError("请先初始化发布器 Python 环境")
-            logs = env.root / ".pipeline-runtime"; logs.mkdir(exist_ok=True)
-            out = (logs / "setup-publisher.log").open("ab")
-            kwargs = {"cwd": str(env.publisher_dir), "stdout": out, "stderr": subprocess.STDOUT,
-                      "env": {**os.environ, "PYTHONUTF8": "1"}}
-            if os.name == "nt": kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-            proc = subprocess.Popen([str(py), "-m", "fanqie", "web", "--port", "8770", "--workspace", str(env.root.parent),
-                                     "--data-dir", str(env.publisher_dir / ".fanqie" / "web-recovery-preview"), "--no-open-browser"], **kwargs)
-            job_id = self._find_job(action)["id"]
-            with self.lock: self.processes[job_id] = proc
-            self._find_job(action)["progress"] = 55; self._find_job(action)["message"] = "发布器进程已启动，等待健康检查…"
+            book_id = params.get("book_id")
+            book_dir = params.get("book_dir")
+            if book_id and not book_dir:
+                raise RuntimeError("启动发布器需要当前书目录 book_dir；请从书桌重新发起")
+            port = params.get("port") or 8770
+            self._update(job_id, progress=35, message="正在启动发布器工作台…")
+            result = env.publisher_runtime.start(
+                book_id=book_id, book_dir=book_dir, port=port, data_dir=params.get("data_dir"),
+            )
+            if result.get("already_running"):
+                return "发布器已在运行"
+            actual_port = result.get("port") or port
+            bootstrap_url = env._publisher_bootstrap_url(actual_port)
+            self._update(job_id, progress=55, message="发布器进程已启动，等待健康检查…")
             for _ in range(30):
                 time.sleep(0.5)
                 if self.cancel_events[job_id].is_set(): raise SetupCancelled()
-                if env._http_json(env.publisher_url + "/api/bootstrap"):
-                    with self.lock: self.processes.pop(job_id, None)
-                    return f"发布器已启动（PID {proc.pid}）"
+                if env._http_json(bootstrap_url):
+                    return f"发布器已启动（PID {result.get('pid')}）"
             raise RuntimeError("发布器尚未响应，请查看 .pipeline-runtime/setup-publisher.log")
+        if action == "stop_publisher_service":
+            self._update(job_id, progress=40, message="正在停止发布器工作台…")
+            result = env.publisher_runtime.stop()
+            return str(result.get("detail") or ("已停止发布器" if result.get("stopped") else "没有运行中的发布器"))
         if action == "start_browser":
             py = env.publisher_dir / ".venv" / "Scripts" / "python.exe"
             if not py.is_file(): raise RuntimeError("请先初始化发布器 Python 环境")
             if env._http_json(env.cdp_url + "/json/version", 0.6): return "专用 Chrome 已连接"
-            self._find_job(action)["progress"] = 45; self._find_job(action)["message"] = "正在启动发布器专用 Chrome…"
+            self._update(job_id, progress=45, message="正在启动发布器专用 Chrome…")
             r = _run([str(py), "-m", "fanqie", "browser", "--start"], cwd=env.publisher_dir, timeout=60)
             if r.returncode != 0: raise RuntimeError(_tail(r.stderr or r.stdout, 800))
             if not env._http_json(env.cdp_url + "/json/version", 1.0): raise RuntimeError("命令返回但 CDP 未连接；请查看 Chrome 窗口")
@@ -462,7 +609,3 @@ class SetupActionManager:
             if not conn.get("connected") or conn.get("login") != "LOGGED_IN": raise RuntimeError("尚未登录；请由作者在专用 Chrome 完成登录")
             return f"登录有效：{conn.get('account_name') or '已连接'}"
         raise RuntimeError("未知环境动作")
-
-    def _find_job(self, action: str) -> dict[str, Any]:
-        with self.lock:
-            return next(j for j in self.jobs.values() if j["action"] == action and j["state"] == "running")

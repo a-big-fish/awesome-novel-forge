@@ -12,6 +12,7 @@ import os
 import pathlib
 import re
 import secrets
+import threading
 import time
 import difflib
 from itertools import zip_longest
@@ -21,6 +22,9 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from . import __version__
+from .book_admin import BookAdminService
+from .book_locks import BookLockService
+from .documents import DocumentService
 from .errors import AuthorizationError, ConflictError, NotFoundError, PipelineError, ValidationError
 from .environment import EnvironmentService, SetupActionManager
 from .error_catalog import CATALOG
@@ -28,16 +32,21 @@ from .authorizations import ContinueAuthorizationService
 from .author_verify import AuthorPreviewVerifier
 from .console import read_console
 from .gates import project_writing_gate
+from .global_review import GlobalReviewService
 from .market_context import ReportMarketContextProvider, market_report_library
-from .metrics import RequestMetrics, metrics_report
+from .market_workbench import MarketWorkbenchService
+from .metrics import RequestMetrics, metrics_report, normalized_route
+from .observability import PerformanceRecorder, default_logger
 from .proposals import CodexProposalGenerator, ProposalGenerationError, ProposalService
 from .publishing import PublishingBridge
 from .publisher_http import HttpPublisherGateway
 from .release_profiles import ReleaseProfileNotDue, ReleaseProfileService
 from .remote_access import RemoteAccessPolicy
+from .settings import AppSettingsService
 from .skills_pin import PinnedSkillSnapshot, load_project_snapshot
 from .status import CURRENT_PHASE, FEATURE_STATE, PHASES
-from .store import PipelineStore, ROOT, canonical_json, now
+from .store import DEFAULT_DB, PipelineStore, ROOT, canonical_json, now
+from .supervisor import SupervisorService
 from .writing import WritingRunService
 from .workspaces import create_workspace, pick_local_directory
 from .workspace_integrity import WorkspaceIntegrity
@@ -60,6 +69,19 @@ def side_by_side_diff(before: str, after: str) -> list[dict[str, Any]]:
         elif tag == "insert":
             rows.extend({"left": None, "right": line, "kind": "added"} for line in new[j1:j2])
     return rows
+
+
+def _publisher_stop_failed(result: Any) -> bool:
+    """停止发布器返回失败且不是“本来就没在运行”时视为失败。"""
+
+    if not isinstance(result, dict):
+        return True
+    if result.get("stopped"):
+        return False
+    detail = str(result.get("detail") or "")
+    return not any(
+        marker in detail for marker in ("没有运行中的发布器", "未在运行", "缺少 PID")
+    )
 
 
 class PipelineHTTPServer(ThreadingHTTPServer):
@@ -85,6 +107,17 @@ class PipelineHTTPServer(ThreadingHTTPServer):
         author_preview_verifier=None,
         workspace_integrity=None,
         remote_policy=None,
+        document_service=None,
+        global_review_service=None,
+        supervisor_service=None,
+        book_lock_service=None,
+        book_admin_service=None,
+        logger=None,
+        perf=None,
+        publisher_installer=None,
+        publisher_runtime=None,
+        settings_service=None,
+        market_workbench_service=None,
     ):
         self.store = store
         self.remote_policy = remote_policy
@@ -93,6 +126,15 @@ class PipelineHTTPServer(ThreadingHTTPServer):
         self.quiet = quiet
         self.web_dir = web_dir
         self.session_token = secrets.token_urlsafe(32)
+        self.logger = logger or default_logger(_default_logger_root(store))
+        self.perf = perf or PerformanceRecorder(store)
+        self.settings = settings_service or AppSettingsService(store)
+        self.market_workbench = market_workbench_service or MarketWorkbenchService(
+            store, logger=self.logger, perf=self.perf
+        )
+        self.book_locks = book_lock_service or BookLockService(store)
+        self.book_admin = book_admin_service or BookAdminService(store, locks=self.book_locks)
+        self.documents = document_service or DocumentService(store, locks=self.book_locks)
         generator = proposal_generator or CodexProposalGenerator(
             artifact_root=pathlib.Path(store.path).parent / "pipeline-artifacts" / "proposals"
         )
@@ -100,16 +142,21 @@ class PipelineHTTPServer(ThreadingHTTPServer):
         self.writing_service = writing_service or WritingRunService(
             store, snapshot, artifact_root=pathlib.Path(store.path).parent / "pipeline-artifacts" / "writing",
             codex_home=pathlib.Path(store.path).parent / "pipeline-codex-home",
+            locks=self.book_locks, documents=self.documents, perf=self.perf, logger=self.logger,
         )
         self.writing_gate = writing_gate
         self.release_profile_service = release_profile_service or ReleaseProfileService(
             store, snapshot, artifact_root=pathlib.Path(store.path).parent / "pipeline-artifacts" / "release-profile",
             codex_home=pathlib.Path(store.path).parent / "pipeline-codex-home",
         )
-        self.writing_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="penzhen-writer")
+        self.writing_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="penzhen-writer")
         self.publication_bridge = publication_bridge or PublishingBridge(store, HttpPublisherGateway())
-        self.environment_service = environment_service or EnvironmentService()
-        self.setup_manager = setup_manager or SetupActionManager(self.environment_service, snapshot)
+        self.environment_service = environment_service or EnvironmentService(
+            publisher_installer=publisher_installer, publisher_runtime=publisher_runtime,
+        )
+        self.setup_manager = setup_manager or SetupActionManager(
+            self.environment_service, snapshot, logger=self.logger, perf=self.perf,
+        )
         self.market_context_provider = market_context_provider or ReportMarketContextProvider()
         self.author_preview_verifier = author_preview_verifier or AuthorPreviewVerifier(
             store, self.publication_bridge.gateway, publisher_dir=self.environment_service.publisher_dir,
@@ -118,16 +165,167 @@ class PipelineHTTPServer(ThreadingHTTPServer):
         self.workspace_integrity = workspace_integrity or WorkspaceIntegrity(
             store, snapshot_root=pathlib.Path(store.path).parent / "workspace-snapshots"
         )
+        self.global_review_service = global_review_service or GlobalReviewService(
+            store, snapshot,
+            artifact_root=pathlib.Path(store.path).parent / "pipeline-artifacts" / "global-review",
+            codex_home=pathlib.Path(store.path).parent / "pipeline-codex-home",
+            locks=self.book_locks, perf=self.perf, logger=self.logger,
+        )
+        # 默认监督器不自行记录 tick 性能点；由后台循环仅在确有会话/动作时记录，
+        # 避免空转时每 2 秒写入一条无意义的 supervisor.tick。
+        self.supervisor_service = supervisor_service or SupervisorService(
+            store, self.writing_service, perf=None, logger=self.logger,
+        )
+        self._supervisor_perf_managed = getattr(self.supervisor_service, "perf", None) is None
+        self._supervisor_stop = threading.Event()
+        self._supervisor_thread = threading.Thread(
+            target=self._supervisor_loop, name="penzhen-supervisor", daemon=True,
+        )
         super().__init__(
             address,
             lambda *args, **kwargs: PipelineRequestHandler(
                 *args, directory=str(web_dir), **kwargs
             ),
         )
+        self._supervisor_thread.start()
 
     def server_close(self) -> None:
+        self._supervisor_stop.set()
+        try:
+            self._supervisor_thread.join(timeout=2)
+        except Exception:
+            pass
         self.writing_executor.shutdown(wait=False, cancel_futures=True)
         super().server_close()
+
+    def _supervisor_loop(self) -> None:
+        while not self._supervisor_stop.is_set():
+            try:
+                started = time.perf_counter()
+                result = self.supervisor_service.tick()
+                if self._supervisor_perf_managed:
+                    self._record_supervisor_tick(result, started)
+                for item in result.get("started", []) if isinstance(result, dict) else []:
+                    run_id = item.get("run_id") if isinstance(item, dict) else None
+                    if not run_id:
+                        continue
+                    self.writing_executor.submit(self._execute_and_gate, run_id)
+                    try:
+                        self.logger.log(
+                            "INFO", "supervisor.run.submitted", run_id=run_id,
+                            session_id=item.get("session_id"),
+                        )
+                    except Exception:
+                        pass
+                if isinstance(result, dict) and result.get("errors"):
+                    try:
+                        self.logger.log("WARNING", "supervisor.tick.errors", count=len(result["errors"]))
+                    except Exception:
+                        pass
+            except Exception as exc:
+                try:
+                    self.logger.log("ERROR", "supervisor.loop.failed", error=type(exc).__name__)
+                except Exception:
+                    pass
+            self._supervisor_stop.wait(2.0)
+
+    def _record_supervisor_tick(self, result: Any, started: float) -> None:
+        """只在 tick 实际检查到会话或产生动作/错误时记录性能点。"""
+
+        if not isinstance(result, dict):
+            return
+        if not (result.get("checked") or result.get("started") or result.get("errors")):
+            return
+        try:
+            self.perf.record(
+                "supervisor.tick", (time.perf_counter() - started) * 1000.0,
+                metadata={
+                    "checked": result.get("checked", 0),
+                    "started": len(result.get("started") or []),
+                    "completed": len(result.get("completed") or []),
+                    "errors": len(result.get("errors") or []),
+                },
+            )
+        except Exception:
+            pass
+
+    def _execute_and_gate(self, run_id: str) -> None:
+        try:
+            result = self.writing_service.execute(run_id)
+            if result["status"] == "awaiting_gate":
+                gate = self.writing_gate or project_writing_gate(self.store, self.snapshot)
+                started = time.perf_counter()
+                try:
+                    gate.evaluate(run_id)
+                except Exception:
+                    try:
+                        self.logger.log("ERROR", "writing.gate.failed", run_id=run_id)
+                    except Exception:
+                        pass
+                    raise
+                else:
+                    try:
+                        self.logger.log("INFO", "writing.gate.finished", run_id=run_id)
+                    except Exception:
+                        pass
+                finally:
+                    try:
+                        self.perf.record(
+                            "writing.gate.evaluate", (time.perf_counter() - started) * 1000.0,
+                            run_id=run_id, metadata={"run_id": run_id},
+                        )
+                    except Exception:
+                        pass
+            try:
+                final = self.writing_service.get(run_id)
+                self.workspace_integrity.capture(
+                    final["book_id"], reason="after-writing:" + run_id + ":" + final["status"]
+                )
+            except Exception:
+                pass
+        except Exception:
+            import sys
+            print("pipeline writing worker error", file=sys.stderr)
+
+    def _execute_global_review(self, review_id: str) -> None:
+        started = time.perf_counter()
+        try:
+            result = self.global_review_service.execute(review_id)
+            try:
+                self.logger.log(
+                    "INFO", "global_review.execute.finished", run_id=review_id,
+                    status=result.get("status") if isinstance(result, dict) else None,
+                )
+            except Exception:
+                pass
+        except Exception as exc:
+            try:
+                self.logger.log(
+                    "ERROR", "global_review.execute.failed", run_id=review_id,
+                    error=type(exc).__name__,
+                )
+            except Exception:
+                pass
+            import sys
+            print("pipeline global review worker error", file=sys.stderr)
+        finally:
+            if getattr(self.global_review_service, "perf", None) is None:
+                try:
+                    self.perf.record(
+                        "global_review.execute", (time.perf_counter() - started) * 1000.0,
+                        run_id=review_id, metadata={"status": "finished"},
+                    )
+                except Exception:
+                    pass
+
+
+def _default_logger_root(store: PipelineStore) -> pathlib.Path:
+    try:
+        if pathlib.Path(store.path).resolve() == DEFAULT_DB.resolve():
+            return ROOT
+    except OSError:
+        pass
+    return pathlib.Path(store.path).parent
 
 
 class PipelineRequestHandler(SimpleHTTPRequestHandler):
@@ -138,6 +336,7 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
             super().log_message(fmt, *args)
 
     def parse_request(self) -> bool:
+        self._request_id = secrets.token_hex(8)
         result = super().parse_request()
         if result:
             self._metrics_started = time.perf_counter()
@@ -148,12 +347,32 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
             path = getattr(self, "path", "")
             if path.startswith("/api/pipeline/") and hasattr(self, "_metrics_started"):
                 status = int(code) if str(code).isdigit() else 500
-                self.server.metrics.record(self.command, path, status, time.perf_counter() - self._metrics_started)
+                duration = time.perf_counter() - self._metrics_started
+                self.server.metrics.record(self.command, path, status, duration)
+                route = normalized_route(path)
+                try:
+                    self.server.perf.record(
+                        "http.request", duration * 1000.0,
+                        metadata={"route": route, "method": self.command, "status": status},
+                    )
+                except Exception:
+                    pass
+                try:
+                    self.server.logger.log(
+                        "ERROR" if status >= 400 else "INFO", "http.request",
+                        request_id=getattr(self, "_request_id", None), method=self.command,
+                        route=route, status=status, duration_ms=round(duration * 1000.0, 1),
+                    )
+                except Exception:
+                    pass
         except Exception:
             pass
         super().log_request(code, size)
 
     def end_headers(self) -> None:
+        request_id = getattr(self, "_request_id", None)
+        if request_id:
+            self.send_header("X-Request-ID", request_id)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cache-Control", "no-store, max-age=0")
@@ -249,39 +468,108 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
         book = self.server.store.get_book(book_id)
         rows = self.server.proposal_service.list_for_book(book_id)
         active = any(run["status"] in {"queued", "running"} for run in self.server.writing_service.list_for_book(book_id))
-        integrity = {"status": "in_progress", "note": "写作任务进行中，完成后会自动建立文件快照"} if active else self.server.workspace_integrity.check(book_id)
+        if active:
+            integrity = {"status": "in_progress", "note": "写作任务进行中，完成后会自动建立文件快照"}
+        else:
+            try:
+                integrity = self.server.workspace_integrity.check(book_id)
+            except OSError:
+                integrity = {"status": "error", "note": "无法读取工作目录，请检查文件权限"}
         book = self.server.store.get_book(book_id)
-        return {
+        detail = {
             "book": book,
             "proposals": rows,
             "latest_proposal": rows[0] if rows else None,
             "writing_runs": self.server.writing_service.list_for_book(book_id),
-            "release_profile": self.server.release_profile_service.existing(book_id),
             "integrity": integrity,
         }
+        if self.server.remote_policy:
+            detail["book_lock"] = self._active_book_lock(book_id)
+            return detail
+        detail["release_profile"] = self.server.release_profile_service.existing(book_id)
+        try:
+            detail["documents"] = self.server.documents.list_documents(book_id)
+        except OSError:
+            detail["documents"] = []
+            detail["documents_error"] = "无法读取文档目录，请检查文件权限"
+        detail["global_reviews"] = self.server.global_review_service.list_for_book(book_id)
+        detail["supervisor_sessions"] = self.server.supervisor_service.list_for_book(book_id)
+        detail["book_lock"] = self._active_book_lock(book_id)
+        try:
+            detail["publisher_share"] = self.server.publication_bridge.current_book_share(
+                book_id, include_diagnostics=False
+            )
+        except Exception:
+            detail["publisher_share"] = None
+        return detail
+
+    def _active_book_lock(self, book_id: str) -> dict[str, Any] | None:
+        """只读查询活动锁，不触发过期锁回收写事务。"""
+
+        try:
+            locks = self.server.book_locks.list_for_book(book_id)
+        except Exception:
+            return None
+        for lock in locks:
+            if isinstance(lock, dict) and lock.get("released_at") is None:
+                return lock
+        return None
+
+    def _review_snapshot_dir(self, run: dict[str, Any]) -> str | None:
+        """审阅包缺正文时的快照来源：优先本轮写后快照，否则取运行结束前最新快照。"""
+
+        with self.server.store.transaction() as db:
+            row = db.execute(
+                "SELECT snapshot_dir FROM workspace_snapshots WHERE book_id=? AND reason LIKE ? "
+                "ORDER BY created_at DESC,rowid DESC LIMIT 1",
+                (run["book_id"], f"after-writing:{run['id']}:%"),
+            ).fetchone()
+            if row is None:
+                cutoff = run.get("finished_at") or run.get("started_at") or run.get("created_at")
+                row = db.execute(
+                    "SELECT snapshot_dir FROM workspace_snapshots WHERE book_id=? AND created_at<=? "
+                    "ORDER BY created_at DESC,rowid DESC LIMIT 1",
+                    (run["book_id"], cutoff),
+                ).fetchone()
+        return row["snapshot_dir"] if row else None
 
     def _execute_and_gate(self, run_id: str) -> None:
+        self.server._execute_and_gate(run_id)
+
+    def _execute_global_review(self, review_id: str) -> None:
+        self.server._execute_global_review(review_id)
+
+    def _log_http_error(self, code: str, status: int) -> None:
         try:
-            result = self.server.writing_service.execute(run_id)
-            if result["status"] == "awaiting_gate":
-                gate = self.server.writing_gate or project_writing_gate(self.server.store, self.server.snapshot)
-                gate.evaluate(run_id)
-            try:
-                final = self.server.writing_service.get(run_id)
-                self.server.workspace_integrity.capture(final["book_id"], reason="after-writing:" + run_id + ":" + final["status"])
-            except Exception:
-                pass
+            self.server.logger.log(
+                "ERROR", "http.error",
+                request_id=getattr(self, "_request_id", None), code=code, status=status,
+                route=normalized_route(getattr(self, "path", "")),
+            )
         except Exception:
-            import sys
-            print("pipeline writing worker error", file=sys.stderr)
+            pass
 
     def _send_error(self, exc: Exception) -> None:
         if isinstance(exc, (ValidationError, AuthorizationError, ConflictError, NotFoundError)):
             status = 400 if isinstance(exc, ValidationError) else 403 if isinstance(exc, AuthorizationError) else 409 if isinstance(exc, ConflictError) else 404
+            self._log_http_error(exc.code, status)
             return self.send_json({"error": str(exc), "code": exc.code}, status)
         if isinstance(exc, (ProposalGenerationError, PipelineError)):
-            return self.send_json({"error": str(exc), "code": getattr(exc, "code", "E_PROPOSAL_GENERATION")}, 502)
+            code = getattr(exc, "code", "E_PROPOSAL_GENERATION")
+            self._log_http_error(code, 502)
+            return self.send_json({"error": str(exc), "code": code}, 502)
+        self._log_http_error("E_INTERNAL", 500)
         return self.send_json({"error": "本地服务内部错误；请查看服务终端日志", "code": "E_INTERNAL"}, 500)
+
+    def _record_perf(self, name: str, started: float, *, book_id: str | None = None,
+                     metadata: dict[str, Any] | None = None) -> None:
+        try:
+            self.server.perf.record(
+                name, (time.perf_counter() - started) * 1000.0,
+                book_id=book_id, metadata=metadata or {},
+            )
+        except Exception:
+            pass
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
@@ -319,6 +607,25 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                 return self.send_json(self.server.proposal_service.get(match.group(1)))
             except PipelineError as exc:
                 return self._send_error(exc)
+        match = re.fullmatch(r"/api/pipeline/writing-runs/([A-Za-z0-9-]+)/final-message", parsed.path)
+        if match:
+            try:
+                run = self.server.writing_service.get(match.group(1))
+            except PipelineError as exc:
+                return self._send_error(exc)
+            available = False
+            message = ""
+            raw_path = run.get("last_message_path")
+            if raw_path:
+                try:
+                    path = pathlib.Path(raw_path)
+                    if path.is_file():
+                        message = path.read_text(encoding="utf-8", errors="replace")[:200_000]
+                        available = True
+                except (OSError, TypeError, ValueError):
+                    available = False
+                    message = ""
+            return self.send_json({"run_id": match.group(1), "available": available, "message": message})
         match = re.fullmatch(r"/api/pipeline/writing-runs/([A-Za-z0-9-]+)", parsed.path)
         if match:
             try:
@@ -348,7 +655,34 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                                 continue
                         if path.is_file():
                             files.append({"path": path.relative_to(base).as_posix(), "content": path.read_text(encoding="utf-8", errors="replace")[:120000]})
-                if run["mode"] == "drafting":
+                if run["mode"] in {"drafting", "revision"}:
+                    found_numbers = set()
+                    for item in files:
+                        match_number = re.search(r"第\s*(\d+)\s*章", pathlib.Path(item["path"]).name)
+                        if match_number:
+                            found_numbers.add(int(match_number.group(1)))
+                    missing_targets = target_numbers - found_numbers
+                    if show_all or missing_targets:
+                        snapshot_dir = self._review_snapshot_dir(run)
+                        if snapshot_dir:
+                            snapshot_root = pathlib.Path(snapshot_dir)
+                            for path in sorted((snapshot_root / "正文").rglob("*.md"))[:40]:
+                                if not path.is_file():
+                                    continue
+                                match_number = re.search(r"第\s*(\d+)\s*章", path.name)
+                                if not match_number:
+                                    continue
+                                number = int(match_number.group(1))
+                                if number in found_numbers:
+                                    continue
+                                if not show_all and number not in target_numbers:
+                                    continue
+                                files.append({
+                                    "path": path.relative_to(snapshot_root).as_posix(),
+                                    "content": path.read_text(encoding="utf-8", errors="replace")[:120000],
+                                    "from_snapshot": True,
+                                })
+                                found_numbers.add(number)
                     with self.server.store.transaction() as db:
                         prior = db.execute(
                             "SELECT snapshot_dir FROM workspace_snapshots WHERE book_id=? AND created_at<=? ORDER BY created_at DESC,rowid DESC LIMIT 1",
@@ -377,7 +711,30 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
             except PipelineError as exc:
                 return self._send_error(exc)
         if parsed.path == "/api/pipeline/setup/readiness":
-            return self.send_json(self.server.setup_manager.environment.readiness(self.server.snapshot))
+            try:
+                readiness = self.server.environment_service.readiness(self.server.snapshot)
+                enabled = self.server.settings.publisher_enabled()
+                readiness["publisher_enabled"] = enabled
+                readiness["publisher_assembly"] = {
+                    "enabled": enabled,
+                    "note": "关闭时一键启动只处理写作环境；打开后检查发布器/Chrome/作者端登录",
+                }
+                return self.send_json(readiness)
+            except PipelineError as exc:
+                return self._send_error(exc)
+        if parsed.path == "/api/pipeline/settings":
+            try:
+                return self.send_json({
+                    "publisher_enabled": self.server.settings.publisher_enabled(),
+                    "publisher_running": bool(
+                        self.server.environment_service.publisher_runtime.is_running()
+                    ),
+                    "publisher_installed": bool(
+                        self.server.environment_service.publisher_installer.status().get("installed")
+                    ),
+                })
+            except Exception as exc:
+                return self._send_error(exc)
         if parsed.path == "/api/pipeline/error-catalog":
             return self.send_json({"entries": CATALOG})
         if parsed.path == "/api/pipeline/market/reference":
@@ -385,16 +742,52 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
             return self.send_json({"available": reference is not None, "reference": reference})
         if parsed.path == "/api/pipeline/market/reports":
             return self.send_json({"reports": market_report_library()})
-        if parsed.path == "/api/pipeline/market/legacy-state":
-            if self.server.remote_policy:
-                return self._send_error(AuthorizationError("远程实例不提供市场生成代理"))
+        if parsed.path == "/api/pipeline/market/workbench":
             try:
-                with urllib.request.urlopen("http://127.0.0.1:8642/api/market", timeout=4) as response:
-                    old = json.loads(response.read().decode("utf-8"))
-                jobs = [{k: job.get(k) for k in ("id", "status", "phase", "activity", "error")} for job in old.get("jobs", [])[:10]]
+                kind = (urllib.parse.parse_qs(parsed.query).get("kind") or ["market"])[0]
+                if kind not in ("market", "platform"):
+                    raise ValidationError("kind 须为 market 或 platform")
+                return self.send_json({
+                    "kind": kind,
+                    "reports": self.server.market_workbench.list_reports(kind),
+                    "jobs": self.server.market_workbench.list_jobs(kind, limit=20),
+                    "profiles": self.server.market_workbench.profiles(),
+                    "resources": (
+                        self.server.market_workbench.resources(2, "http")
+                        if kind == "platform"
+                        else None
+                    ),
+                })
+            except PipelineError as exc:
+                return self._send_error(exc)
+        match = re.fullmatch(r"/api/pipeline/market/jobs/([A-Za-z0-9-]+)", parsed.path)
+        if match:
+            try:
+                return self.send_json(self.server.market_workbench.get_job(match.group(1)))
+            except PipelineError as exc:
+                return self._send_error(exc)
+        if parsed.path == "/api/pipeline/market/resources":
+            try:
+                query = urllib.parse.parse_qs(parsed.query)
+                raw_workers = query.get("workers", ["2"])[0]
+                try:
+                    workers = int(raw_workers)
+                except (TypeError, ValueError) as exc:
+                    raise ValidationError("workers 必须是 1、2 或 4 的整数") from exc
+                if workers not in (1, 2, 4):
+                    raise ValidationError("workers 必须是 1、2 或 4 的整数")
+                mode = query.get("mode", ["http"])[0]
+                if mode not in ("http", "headed"):
+                    raise ValidationError("mode 须为 http 或 headed")
+                return self.send_json(self.server.market_workbench.resources(workers, mode))
+            except PipelineError as exc:
+                return self._send_error(exc)
+        if parsed.path == "/api/pipeline/market/legacy-state":
+            try:
+                jobs = self.server.market_workbench.list_jobs(limit=10)
                 return self.send_json({"jobs": jobs, "available": True})
-            except Exception:
-                return self.send_json({"jobs": [], "available": False, "error": "旧市场工作台 8642 未运行"}, 503)
+            except PipelineError as exc:
+                return self._send_error(exc)
         match = re.fullmatch(r"/api/pipeline/consoles/(proposal|writing|release)/([A-Za-z0-9._-]+)", parsed.path)
         if match:
             kind, identifier = match.group(1), match.group(2)
@@ -428,6 +821,106 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                 return self.send_json({"profile": profile})
             except PipelineError as exc:
                 return self._send_error(exc)
+        query = urllib.parse.parse_qs(parsed.query)
+        match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/documents", parsed.path)
+        if match:
+            try:
+                return self.send_json(self.server.documents.list_documents(match.group(1)))
+            except (PipelineError, OSError) as exc:
+                return self._send_error(exc if isinstance(exc, PipelineError) else ConflictError(f"无法读取文档：{exc}"))
+        match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/documents/content", parsed.path)
+        if match:
+            try:
+                return self.send_json(self.server.documents.get_document(
+                    match.group(1), query.get("path", [""])[0]
+                ))
+            except (PipelineError, OSError) as exc:
+                return self._send_error(exc if isinstance(exc, PipelineError) else ConflictError(f"无法读取文档：{exc}"))
+        match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/documents/history", parsed.path)
+        if match:
+            try:
+                return self.send_json(self.server.documents.history(
+                    match.group(1), query.get("path", [""])[0]
+                ))
+            except (PipelineError, OSError) as exc:
+                return self._send_error(exc if isinstance(exc, PipelineError) else ConflictError(f"无法读取文档历史：{exc}"))
+        match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/documents/diff", parsed.path)
+        if match:
+            try:
+                try:
+                    from_version = int(query.get("from_version", [""])[0])
+                    to_version = int(query.get("to_version", [""])[0])
+                except (TypeError, ValueError) as exc:
+                    raise ValidationError("from_version/to_version 必须是整数") from exc
+                return self.send_json(self.server.documents.diff(
+                    match.group(1), query.get("path", [""])[0], from_version, to_version
+                ))
+            except (PipelineError, OSError) as exc:
+                return self._send_error(exc if isinstance(exc, PipelineError) else ConflictError(f"无法比较文档版本：{exc}"))
+        match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/global-reviews", parsed.path)
+        if match:
+            try:
+                return self.send_json(self.server.global_review_service.list_for_book(match.group(1)))
+            except PipelineError as exc:
+                return self._send_error(exc)
+        match = re.fullmatch(r"/api/pipeline/global-reviews/([A-Za-z0-9-]+)", parsed.path)
+        if match:
+            try:
+                return self.send_json(self.server.global_review_service.get(match.group(1)))
+            except PipelineError as exc:
+                return self._send_error(exc)
+        match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/supervisors", parsed.path)
+        if match:
+            try:
+                return self.send_json(self.server.supervisor_service.list_for_book(match.group(1)))
+            except PipelineError as exc:
+                return self._send_error(exc)
+        match = re.fullmatch(r"/api/pipeline/supervisors/([A-Za-z0-9-]+)", parsed.path)
+        if match:
+            try:
+                return self.send_json(self.server.supervisor_service.get(match.group(1)))
+            except PipelineError as exc:
+                return self._send_error(exc)
+        match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/publisher/share", parsed.path)
+        if match:
+            try:
+                return self.send_json(self.server.publication_bridge.current_book_share(match.group(1)))
+            except Exception as exc:
+                return self._send_error(exc)
+        match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/publisher/setup", parsed.path)
+        if match:
+            try:
+                return self.send_json({
+                    "installer": self.server.environment_service.publisher_installer.status(),
+                    "runtime": self.server.environment_service.publisher_runtime.read(),
+                    "running": self.server.environment_service.publisher_runtime.is_running(),
+                })
+            except Exception as exc:
+                return self._send_error(exc)
+        match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/locks", parsed.path)
+        if match:
+            try:
+                return self.send_json(self.server.book_locks.list_for_book(match.group(1)))
+            except PipelineError as exc:
+                return self._send_error(exc)
+        if parsed.path == "/api/pipeline/logs":
+            try:
+                try:
+                    limit = int(query.get("limit", ["200"])[0])
+                except (TypeError, ValueError) as exc:
+                    raise ValidationError("limit 必须是整数") from exc
+                try:
+                    after_id = int(query.get("after_id", ["0"])[0])
+                except (TypeError, ValueError) as exc:
+                    raise ValidationError("after_id 必须是整数") from exc
+                limit = max(1, min(500, limit))
+                level = query.get("level", [None])[0] or None
+                event = query.get("event", [None])[0] or None
+                return self.send_json(self.server.logger.tail(
+                    limit=limit, level=level, event=event, after_id=after_id
+                ))
+            except PipelineError as exc:
+                return self._send_error(exc)
         if parsed.path.startswith("/api/"):
             return self.send_json({"error": "not found"}, 404)
         return super().do_GET()
@@ -439,6 +932,57 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                 self.server.remote_policy.authorize_route("POST", parsed.path)
             key = self._require_write_auth()
             body = self._json_body()
+            if parsed.path == "/api/pipeline/settings/publisher":
+                enabled = body.get("enabled")
+                if type(enabled) is not bool:
+                    raise ValidationError("enabled 必须是布尔值")
+                book_id = body.get("book_id")
+                book_dir = body.get("book_dir")
+                if book_id is not None and not isinstance(book_id, str):
+                    raise ValidationError("book_id 必须是字符串")
+                if book_dir is not None and not isinstance(book_dir, str):
+                    raise ValidationError("book_dir 必须是字符串")
+                book_id = (book_id or "").strip() or None
+                book_dir = (book_dir or "").strip() or None
+                payload = {"enabled": enabled, "book_id": book_id, "book_dir": book_dir}
+                cached = self.server.store.run_command(key, "settings.publisher", payload)
+                if cached is not None:
+                    return self.send_json(cached)
+                if enabled:
+                    self.server.settings.set_publisher_enabled(True)
+                    if book_id and book_dir:
+                        job = self.server.setup_manager.start(
+                            "start_publisher_service",
+                            request_id=key,
+                            params={"book_id": book_id, "book_dir": book_dir},
+                        )
+                        result = {"publisher_enabled": True, "needs_book": False, "job": job}
+                    else:
+                        result = {
+                            "publisher_enabled": True,
+                            "needs_book": True,
+                            "message": "请先在书桌选择当前书，再启动发布器（只共享当前书目录）",
+                        }
+                else:
+                    with self.server.store.transaction() as db:
+                        active = db.execute(
+                            "SELECT id FROM publisher_operations WHERE state NOT IN"
+                            " ('SUCCEEDED','FAILED','CANCELLED','STOPPED','DONE') LIMIT 1"
+                        ).fetchone()
+                    if active is not None:
+                        raise ConflictError("发布器有进行中的平台任务，不能关闭发布工作台")
+                    stop_result = self.server.environment_service.publisher_runtime.stop()
+                    if _publisher_stop_failed(stop_result):
+                        detail = (
+                            stop_result.get("detail")
+                            if isinstance(stop_result, dict)
+                            else ""
+                        )
+                        raise ConflictError(f"停止发布器失败：{detail or '未知原因'}")
+                    self.server.settings.set_publisher_enabled(False)
+                    result = {"publisher_enabled": False, "stop": stop_result}
+                self.server.store.save_command_result(key, "settings.publisher", payload, result)
+                return self.send_json(result)
             if parsed.path == "/api/pipeline/workspaces":
                 payload = {
                     "parent_directory": str(body.get("parent_directory", "")),
@@ -465,19 +1009,31 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                     base_url=str(body.get("base_url", "")), api_key=str(body.get("api_key", "")),
                 ))
             if parsed.path == "/api/pipeline/setup/actions":
-                job = self.server.setup_manager.start(str(body.get("action", "")), request_id=key)
+                action = str(body.get("action", ""))
+                raw_params = body.get("params")
+                params = dict(raw_params) if isinstance(raw_params, dict) else {}
+                if action == "start_publisher_service" and params.get("book_id"):
+                    book = self.server.store.get_book(str(params["book_id"]))
+                    params["book_dir"] = book["directory"]
+                job = self.server.setup_manager.start(action, request_id=key, params=params)
                 return self.send_json(job, 202)
             if parsed.path == "/api/pipeline/market/generate":
-                if self.server.remote_policy:
-                    raise AuthorizationError("远程实例不提供市场生成代理")
-                try:
-                    request = urllib.request.Request("http://127.0.0.1:8642/api/market/generate", data=b"{}",
-                                                      headers={"Content-Type": "application/json"}, method="POST")
-                    with urllib.request.urlopen(request, timeout=10) as response:
-                        result = json.loads(response.read().decode("utf-8"))
-                    return self.send_json(result, 202)
-                except Exception as exc:
-                    raise ConflictError("旧市场工作台（127.0.0.1:8642）不可用；未在新的工作台重造采集器") from exc
+                job = self.server.market_workbench.start_job("market", request_id=key)
+                return self.send_json({"ok": True, "job_id": job["id"]}, 202)
+            if parsed.path == "/api/pipeline/market/jobs":
+                job = self.server.market_workbench.start_job(
+                    str(body.get("kind", "")),
+                    request_id=key,
+                    date=body.get("date") or None,
+                    profile=body.get("profile") or None,
+                    collector_mode=body.get("collector_mode") or "http",
+                    rank_workers=body.get("rank_workers", 2),
+                    analysis_depth=body.get("analysis_depth") or "fast",
+                )
+                return self.send_json(job, 201)
+            match = re.fullmatch(r"/api/pipeline/market/jobs/([A-Za-z0-9-]+)/cancel", parsed.path)
+            if match:
+                return self.send_json(self.server.market_workbench.cancel_job(match.group(1)))
             match = re.fullmatch(r"/api/pipeline/setup/jobs/([A-Za-z0-9._-]+)/cancel", parsed.path)
             if match:
                 return self.send_json(self.server.setup_manager.cancel(match.group(1)))
@@ -494,7 +1050,7 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                 if not directory.is_absolute() or not directory.is_dir():
                     raise ValidationError("请填写本机已存在书目录的绝对路径")
                 if not title:
-                    raise ValidationError("书名不能为空")
+                    title = directory.name
                 book = self.server.store.create_book(
                     title=title, directory=directory, platform_mode="complete", publish_enabled=payload["publish_enabled"]
                 )
@@ -525,6 +1081,19 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                 updated = self.server.store.get_book(book["id"])
                 self.server.store.save_command_result(key, "book.delivery.update", payload, updated)
                 return self.send_json(updated)
+            match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/rename", parsed.path)
+            if match:
+                title = body.get("title")
+                folder_name = body.get("folder_name")
+                if title is not None and not isinstance(title, str):
+                    raise ValidationError("title 必须是字符串")
+                if folder_name is not None and not isinstance(folder_name, str):
+                    raise ValidationError("folder_name 必须是字符串")
+                result = self.server.book_admin.rename(
+                    match.group(1), title=title, folder_name=folder_name,
+                    request_id=key, actor="author",
+                )
+                return self.send_json(result)
             match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/integrity/(keep|restore)", parsed.path)
             if match:
                 payload = {"book_id": match.group(1), "action": match.group(2)}
@@ -539,6 +1108,7 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                 return self.send_json(result)
             match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/proposals", parsed.path)
             if match:
+                started = time.perf_counter()
                 market_reference = None
                 if body.get("use_market_reference") is True:
                     market_reference = self.server.market_context_provider.latest()
@@ -548,13 +1118,17 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                     match.group(1), idea=str(body.get("idea", "")), request_id=key,
                     market_intel_ref=market_reference,
                 )
+                self._record_perf("proposal.generate", started, book_id=match.group(1),
+                                  metadata={"used_market_reference": market_reference is not None})
                 return self.send_json(proposal, 201)
             match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/proposals/revise", parsed.path)
             if match:
+                started = time.perf_counter()
                 proposal = self.server.proposal_service.revise(
                     match.group(1), instruction=str(body.get("instruction", "")), request_id=key,
                     field_edits=body.get("field_edits") if isinstance(body.get("field_edits"), list) else [],
                 )
+                self._record_perf("proposal.revise", started, book_id=match.group(1))
                 return self.send_json(proposal, 201)
             match = re.fullmatch(r"/api/pipeline/proposals/([A-Za-z0-9-]+)/answers", parsed.path)
             if match:
@@ -617,8 +1191,100 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                 return self.send_json(run, 201)
             match = re.fullmatch(r"/api/pipeline/writing-runs/([A-Za-z0-9-]+)/continue-next", parsed.path)
             if match:
-                run = self.server.writing_service.continue_next(match.group(1), request_id=key)
+                raw_max = body.get("max_chapters", 3)
+                raw_total = body.get("max_total_chapters", 1000)
+                if isinstance(raw_max, bool) or isinstance(raw_total, bool):
+                    raise ValidationError("max_chapters/max_total_chapters 必须是整数")
+                try:
+                    max_chapters = int(raw_max)
+                    max_total_chapters = int(raw_total)
+                except (TypeError, ValueError) as exc:
+                    raise ValidationError("max_chapters/max_total_chapters 必须是整数") from exc
+                run = self.server.writing_service.continue_next(
+                    match.group(1), request_id=key,
+                    max_chapters=max_chapters, max_total_chapters=max_total_chapters,
+                )
                 return self.send_json(run, 201)
+            match = re.fullmatch(r"/api/pipeline/writing-runs/([A-Za-z0-9-]+)/revise", parsed.path)
+            if match:
+                run = self.server.writing_service.request_revision(
+                    match.group(1), instructions=str(body.get("instructions", "")), request_id=key
+                )
+                return self.send_json(run, 201)
+            match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/documents/save", parsed.path)
+            if match:
+                book_id = match.group(1)
+                started = time.perf_counter()
+                try:
+                    result = self.server.documents.save(
+                        book_id, str(body.get("path", "")), body.get("content"),
+                        request_id=key, actor="author",
+                        expected_sha256=body.get("expected_sha256") or None,
+                        note=str(body.get("note", "")),
+                    )
+                finally:
+                    try:
+                        self.server.perf.record(
+                            "documents.save", (time.perf_counter() - started) * 1000.0,
+                            book_id=book_id, metadata={"source": "manual"},
+                        )
+                    except Exception:
+                        pass
+                return self.send_json(result)
+            match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/documents/restore", parsed.path)
+            if match:
+                result = self.server.documents.restore(
+                    match.group(1), str(body.get("path", "")), str(body.get("version_id", "")),
+                    request_id=key, actor="author", note=str(body.get("note", "")),
+                )
+                return self.send_json(result)
+            match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/documents/impact", parsed.path)
+            if match:
+                book_id = match.group(1)
+                path = str(body.get("path", ""))
+                try:
+                    current = self.server.documents.get_document(book_id, path)["content"]
+                except NotFoundError:
+                    current = ""
+                result = self.server.documents.impact(book_id, path, current, body.get("content"))
+                return self.send_json(result)
+            match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/global-reviews", parsed.path)
+            if match:
+                review = self.server.global_review_service.start(
+                    match.group(1), request_id=key, instructions=str(body.get("instructions", ""))
+                )
+                return self.send_json(review, 201)
+            match = re.fullmatch(r"/api/pipeline/global-reviews/([A-Za-z0-9-]+)/execute", parsed.path)
+            if match:
+                review = self.server.global_review_service.get(match.group(1))
+                if review["status"] != "queued":
+                    raise ConflictError("只有 queued 的全局审稿可以启动，不会自动重跑")
+                self.server.writing_executor.submit(self.server._execute_global_review, review["id"])
+                return self.send_json({"id": review["id"], "accepted": True, "state": "queued"}, 202)
+            match = re.fullmatch(r"/api/pipeline/global-reviews/([A-Za-z0-9-]+)/cancel", parsed.path)
+            if match:
+                return self.send_json(self.server.global_review_service.cancel(match.group(1)))
+            match = re.fullmatch(r"/api/pipeline/global-reviews/([A-Za-z0-9-]+)/to-revision", parsed.path)
+            if match:
+                run = self.server.global_review_service.to_revision(
+                    match.group(1), body.get("issue_index"), request_id=key,
+                    writing_service=self.server.writing_service,
+                )
+                return self.send_json(run, 201)
+            match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/supervisors", parsed.path)
+            if match:
+                session = self.server.supervisor_service.start(
+                    match.group(1), request_id=key,
+                    max_batches=body.get("max_batches", 3),
+                    max_chapters=body.get("max_chapters", 9),
+                    interval_seconds=body.get("interval_seconds", 5),
+                    backoff_seconds=body.get("backoff_seconds", 30),
+                )
+                return self.send_json(session, 201)
+            match = re.fullmatch(r"/api/pipeline/supervisors/([A-Za-z0-9-]+)/(pause|resume|cancel)", parsed.path)
+            if match:
+                method = getattr(self.server.supervisor_service, match.group(2))
+                return self.send_json(method(match.group(1)))
             match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/continue-authorizations", parsed.path)
             if match:
                 auth = ContinueAuthorizationService(self.server.store).grant(
@@ -631,11 +1297,13 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                 return self.send_json(auth, 201)
             match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/release-profile/generate", parsed.path)
             if match:
+                started = time.perf_counter()
                 profile = self.server.release_profile_service.generate(match.group(1), request_id=key)
                 try:
                     self.server.workspace_integrity.capture(match.group(1), reason="after-release-profile")
                 except Exception:
                     pass
+                self._record_perf("release_profile.generate", started, book_id=match.group(1))
                 return self.send_json(profile, 201)
             match = re.fullmatch(r"/api/pipeline/release-profiles/([A-Za-z0-9-]+)/confirm", parsed.path)
             if match:
@@ -643,23 +1311,30 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                 return self.send_json(profile)
             match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/publisher/prepare", parsed.path)
             if match:
+                started = time.perf_counter()
                 operation = self.server.publication_bridge.prepare_book(match.group(1), request_id=key)
+                self._record_perf("publisher.prepare", started, book_id=match.group(1))
                 return self.send_json(operation, 201)
             match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/publisher/create", parsed.path)
             if match:
+                started = time.perf_counter()
                 operation = self.server.publication_bridge.create_book(
                     match.group(1), confirmation=str(body.get("confirmation", "")), request_id=key
                 )
+                self._record_perf("publisher.create", started, book_id=match.group(1))
                 return self.send_json(operation, 201)
             match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/publisher/plan", parsed.path)
             if match:
+                started = time.perf_counter()
                 operation = self.server.publication_bridge.plan_book(
                     match.group(1), volume=body.get("volume") or None,
                     start=int(body.get("start", 1)), end=int(body.get("end", 10)), request_id=key,
                 )
+                self._record_perf("publisher.plan", started, book_id=match.group(1))
                 return self.send_json(operation, 201)
             match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/publisher/batch", parsed.path)
             if match:
+                started = time.perf_counter()
                 chapters = body.get("chapters")
                 if not isinstance(chapters, list) or not all(type(n) is int for n in chapters):
                     raise ValidationError("chapters 必须是整数数组")
@@ -667,10 +1342,13 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                     match.group(1), plan_id=str(body.get("plan_id", "")), chapters=chapters,
                     confirmation=str(body.get("confirmation", "")), request_id=key,
                 )
+                self._record_perf("publisher.batch", started, book_id=match.group(1))
                 return self.send_json(operation, 201)
             match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)/publisher/verify-author", parsed.path)
             if match:
+                started = time.perf_counter()
                 operation = self.server.author_preview_verifier.verify(match.group(1), request_id=key)
+                self._record_perf("publisher.verify_author", started, book_id=match.group(1))
                 return self.send_json(operation, 200)
             match = re.fullmatch(r"/api/pipeline/publisher-operations/([A-Za-z0-9-]+)/refresh", parsed.path)
             if match:
@@ -708,6 +1386,17 @@ def create_server(
     author_preview_verifier=None,
     workspace_integrity=None,
     remote_root: pathlib.Path | str | None = None,
+    document_service=None,
+    global_review_service=None,
+    supervisor_service=None,
+    book_lock_service=None,
+    book_admin_service=None,
+    logger=None,
+    perf=None,
+    publisher_installer=None,
+    publisher_runtime=None,
+    settings_service=None,
+    market_workbench_service=None,
 ) -> PipelineHTTPServer:
     if host not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("笔阵 MVP 仅允许监听本机回环地址")
@@ -742,6 +1431,17 @@ def create_server(
         author_preview_verifier=author_preview_verifier,
         workspace_integrity=workspace_integrity,
         remote_policy=remote_policy,
+        document_service=document_service,
+        global_review_service=global_review_service,
+        supervisor_service=supervisor_service,
+        book_lock_service=book_lock_service,
+        book_admin_service=book_admin_service,
+        logger=logger,
+        perf=perf,
+        publisher_installer=publisher_installer,
+        publisher_runtime=publisher_runtime,
+        settings_service=settings_service,
+        market_workbench_service=market_workbench_service,
     )
 
 

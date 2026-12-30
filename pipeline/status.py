@@ -25,5 +25,13 @@ FEATURE_STATE = {
     "platform.open_book": "P4",
     "platform.publish": "P4",
     "platform.verify_author_read": "P4",
+    "documents.edit": "local",
+    "review.revise": "local",
+    "review.global": "local",
+    "supervisor.auto_continue": "local",
+    "publisher.setup": "local",
+    "observability.logs": "local",
     "market.integrate": "later",
+    "market.workbench": "local",
+    "settings.publisher_assembly": "local",
 }

@@ -34,12 +34,23 @@ class RemoteAccessPolicy:
         path = path.split("?", 1)[0]
         if not path.startswith("/api/pipeline/"):
             return
-        if path == "/api/pipeline/setup/readiness" and method == "GET":
-            return
         if path.startswith("/api/pipeline/setup/"):
             raise AuthorizationError("远程实例不开放启动准备、安装、模型配置或系统任务")
         if path == "/api/pipeline/workspaces/pick-directory":
             raise AuthorizationError("远程实例不提供本机系统目录选择器；请手填远程根内的路径")
-        protected = ("/publisher", "/release-profiles", "/delivery")
+        protected = (
+            "/publisher",
+            "/release-profile",
+            "/release-profiles",
+            "/delivery",
+            "/documents",
+            "/global-reviews",
+            "/supervisors",
+            "/logs",
+            "/locks",
+            "/settings",
+            "/market",
+            "/rename",
+        )
         if any(part in path for part in protected):
             raise AuthorizationError("远程实例禁止访问发布器、发布资料和平台交付能力")

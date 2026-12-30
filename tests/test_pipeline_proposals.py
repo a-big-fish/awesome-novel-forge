@@ -8,7 +8,14 @@ from pathlib import Path
 from pipeline.codex_adapter import CodexRunOutcome
 from pipeline.codex_runtime import API_KEY_ENV, load_codex_runtime
 from pipeline.errors import ConflictError, ValidationError
-from pipeline.proposals import CodexProposalGenerator, FakeProposalGenerator, ProposalService, validate_proposal_draft
+from pipeline.proposals import (
+    CodexProposalGenerator,
+    EMPTY_IDEA_PLACEHOLDER,
+    EMPTY_IDEA_SUMMARY,
+    FakeProposalGenerator,
+    ProposalService,
+    validate_proposal_draft,
+)
 from pipeline.store import PipelineStore
 
 
@@ -128,9 +135,13 @@ class ProposalServiceTests(unittest.TestCase):
         self.assertEqual(old["status"], "superseded")
         self.assertEqual(len(self.service.list_for_book(self.book["id"])), 2)
 
-    def test_empty_idea_and_extra_market_fields_are_rejected_by_validator(self):
-        with self.assertRaises(ValidationError):
-            self.service.generate(self.book["id"], idea="   ", request_id="empty")
+    def test_empty_idea_is_allowed_and_extra_market_fields_are_rejected_by_validator(self):
+        draft = self.service.generate(self.book["id"], idea="   ", request_id="empty")
+        self.assertEqual(draft["payload"]["idea"], "")
+        self.assertEqual(self.generator.calls[-1]["idea"], "")
+        replay = self.service.generate(self.book["id"], idea="", request_id="empty")
+        self.assertEqual(replay["id"], draft["id"])
+        self.assertEqual(len(self.generator.calls), 1)
         draft = self.generator.generate(idea="x", answers=[], request_id="direct")
         with self.assertRaises(ValidationError):
             validate_proposal_draft({**draft, "market_intel_report": {"made_up": True}})
@@ -177,6 +188,35 @@ class ProposalServiceTests(unittest.TestCase):
         self.assertIn("test-model", request.extra_args)
         self.assertNotEqual(Path(request.env["CODEX_HOME"]), Path.home() / ".codex")
         self.assertEqual(request.env[API_KEY_ENV], "not-a-real-secret")
+
+    def test_real_generator_accepts_empty_idea_and_sends_placeholder_prompt(self):
+        config = self.base / "model-test-empty.json"
+        config.write_text(json.dumps({
+            "USE_LOCAL_CODEX": False, "BASEURL": "https://gateway.example/v1",
+            "APIKEY": "not-a-real-secret", "MODELS": ["test-model"],
+        }), encoding="utf-8")
+        runtime = load_codex_runtime(config)
+
+        class CaptureAdapter:
+            def __init__(self): self.requests = []
+            def run(self, request):
+                self.requests.append(request)
+                raw = FakeProposalGenerator().generate(idea="", answers=[], request_id="capture-empty")
+                return CodexRunOutcome(
+                    state="succeeded", returncode=0, session_id="proposal-session", tokens=1,
+                    last_message_path=request.last_message_path, events_path=request.events_path,
+                    stderr_path=request.stderr_path, last_message=json.dumps(raw), error=None,
+                )
+
+        adapter = CaptureAdapter()
+        generator = CodexProposalGenerator(
+            artifact_root=self.base / "proposal-artifacts-empty", adapter=adapter, runtime_loader=lambda: runtime,
+        )
+        result = generator.generate(
+            idea="", answers=[], request_id="empty-idea", workdir=Path(self.book["directory"])
+        )
+        self.assertEqual(result["idea_summary"], EMPTY_IDEA_SUMMARY)
+        self.assertIn(EMPTY_IDEA_PLACEHOLDER, adapter.requests[0].prompt)
 
     def test_confirmed_proposal_can_be_revised_with_free_natural_language(self):
         original = self.generate()
@@ -226,6 +266,18 @@ class ProposalServiceTests(unittest.TestCase):
         without_market = generator.build_prompt("写职场", [])
         self.assertIn("本次未提供市场现状参考", without_market)
         self.assertNotIn(ref["excerpt"], without_market)
+
+    def test_empty_idea_prompt_uses_placeholder_and_keeps_schema_constraints(self):
+        generator = CodexProposalGenerator(artifact_root=self.base / "empty-idea-prompt")
+        prompt = generator.build_prompt("", [])
+        self.assertIn(EMPTY_IDEA_PLACEHOLDER, prompt)
+        self.assertIn("## 作者原始想法", prompt)
+        self.assertIn("输出必须严格符合给定 JSON Schema", prompt)
+        self.assertIn("至少给出 1–3 个可比较方向", prompt)
+        self.assertIn("本次未提供市场现状参考", prompt)
+        non_empty = generator.build_prompt("写职场", [])
+        self.assertIn("写职场", non_empty)
+        self.assertNotIn(EMPTY_IDEA_PLACEHOLDER, non_empty)
 
     def test_field_edits_carry_current_setting_and_instruction_into_revision_prompt(self):
         first = self.service.generate(self.book["id"], idea="写校园故事", request_id="fields-base")

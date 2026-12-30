@@ -9,11 +9,11 @@
 
 ## 当前边界
 
-- 市场情报模块正在单独修改：新流水线不调用、不改写 `market/` 及其在旧 `orchestrator/server.py`、`web/index.html` 的页面；只通过 `MarketIntelProvider` 可空接口未来接入。
+- 市场工作台已原生融合到新 UI：`pipeline/market_workbench.py` 是唯一允许只读复用旧 `market/`、`worker.market_runner`、`worker.original_market_runner` 的适配器；不修改旧模块，不依赖旧 8642 服务。写作入口仍不依赖市场报告，市场工作台是独立可选模块。
 - `skills/oh-story` 是原有热联接。新流水线只用项目内固定副本 `vendor/oh-story-personal-dev/`（提交 `8b187a7...`，个人定制基线，**非上游原版**），不改 `vendor` 内容，不自动跟随个人仓更新。
 - 旧 `worker.engine`、`worker.runner.MockRunner`、`db/ui-demo.db` 是 M0 演示，不是新流水线事实来源。新代码放 `pipeline/`，生产库默认 `db/pipeline.db`。
 - MVP 为番茄长篇**完本模式**、平台自动封面。作者端实际正文可读才是 P5 验收，不要求未签约完本作品读者公开。不能把回执、计划或本地预览写成成功。
-- 写作用 Codex CLI + 固定技能；每批三章、`ContinueAuthorization` 内有界代理继续，累计十章即停。不能自批第十一章或让写手模型自批。
+- 写作用 Codex CLI + 固定技能；每批三章、`ContinueAuthorization` 内有界代理继续。创作不设十章硬上限；发布资料生成时才检查前 10 章与约 20,000 字门槛。不能自批或让写手模型自批。
 - 发布器持久幂等是硬门。不要用 UI 禁用、重试等待、更多 FSM 分支替代后端持久去重。
 - AI 选项按 PRD 明确填“否”并回读。不要恢复旧的合规待定或未授权自动发布设计。
 

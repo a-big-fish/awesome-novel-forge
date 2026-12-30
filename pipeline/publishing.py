@@ -7,6 +7,7 @@ import json
 from typing import Any
 
 from .errors import ConflictError, ValidationError
+from .publisher_setup import current_book_share as _current_book_share
 from .store import PipelineStore, canonical_json, new_id, now
 
 
@@ -174,6 +175,70 @@ class PublishingBridge:
             "publish_enabled": bool(book.get("publish_enabled", 0)),
             "profile": profile, "gateway": gateway, "operations": operations,
         }
+
+    def current_book_share(self, book_id: str, *, include_diagnostics: bool = True) -> dict[str, Any]:
+        """只共享当前书允许字段；不含其它书、模型配置、Key、Cookie 或原始日志。"""
+        book = self.store.get_book(book_id)
+        with self.store.transaction() as db:
+            profile_row = db.execute(
+                "SELECT * FROM release_profiles WHERE book_id=? AND status='confirmed' "
+                "ORDER BY version DESC LIMIT 1", (book_id,)
+            ).fetchone()
+            approved_rows = db.execute(
+                "SELECT target_chapters_json FROM writing_runs WHERE book_id=? AND status='approved' "
+                "AND artifact_version_id IS NOT NULL AND superseded_by_run_id IS NULL", (book_id,)
+            ).fetchall()
+            pending_rows = db.execute(
+                "SELECT target_chapters_json FROM writing_runs WHERE book_id=? AND status='awaiting_review'",
+                (book_id,),
+            ).fetchall()
+        profile = None
+        if profile_row is not None:
+            profile = dict(profile_row)
+            profile["fields"] = json.loads(profile["fields_json"])
+        approved = sorted({
+            int(chapter) for row in approved_rows
+            for chapter in json.loads(row["target_chapters_json"] or "[]")
+        })
+        pending = sorted({
+            int(chapter) for row in pending_rows
+            for chapter in json.loads(row["target_chapters_json"] or "[]")
+        })
+        return _current_book_share(
+            book_id,
+            book,
+            release_profile=profile,
+            platform={
+                "book_id": book.get("platform_book_id"),
+                "title": book.get("platform_title"),
+                "mode": book.get("platform_book_mode"),
+            },
+            gate={"approved_chapters": approved, "pending": pending},
+            diagnostics=self._share_diagnostics() if include_diagnostics else {
+                "summary": "diagnostics omitted in book detail; use /publisher/share",
+                "warnings": [],
+            },
+        )
+
+    def _share_diagnostics(self) -> dict[str, Any]:
+        """只给安全布尔值与版本；不返回账号名、Key、Cookie 或原始日志。"""
+        try:
+            caps = self.gateway.capabilities()
+            conn = self.gateway.connection()
+        except Exception:
+            return {"summary": "publisher unavailable", "warnings": ["发布器网关不可用"]}
+        connected = bool(conn.get("connected"))
+        login = conn.get("login")
+        logged_in = connected and (login == "LOGGED_IN" if login is not None else True)
+        parts = [
+            "online=true",
+            f"connected={str(connected).lower()}",
+            f"logged_in={str(logged_in).lower()}",
+        ]
+        version = getattr(caps, "version", None)
+        if version:
+            parts.append(f"version={version}")
+        return {"summary": "; ".join(parts), "warnings": []}
 
     def _insert_operation(self, *, book_id: str, profile_id: str | None, operation: str, key: str,
                           identifier: str | None, payload: dict[str, Any], job_id: str) -> dict[str, Any]:

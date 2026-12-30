@@ -1,4 +1,5 @@
 from __future__ import annotations
+import json
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -6,7 +7,7 @@ from pathlib import Path
 from pipeline.publishing import PublishingBridge, book_draft_from_profile
 from pipeline.publisher import PublisherSubmission
 from pipeline.store import PipelineStore, canonical_json, now
-from pipeline.errors import ConflictError
+from pipeline.errors import ConflictError, NotFoundError
 
 FIELDS = {"book_title":"退场之后，我重新入局","pen_name":"泥好世界","mode":"完本模式","audience":"女频","protagonist1":"乔宁","protagonist2":"赵闻","synopsis":"简介"*30,"reading_tags":{"主分类":"职场婚恋","主题":"职场商战、现代言情","角色":"女强","情节":"职场"},"content_tags":{"情节":"逆袭、经营建设","情感":"1v1、日久生情","人设":"高智商、高智反派","世界观":""},"pending_author":"","pending_platform":""}
 
@@ -116,6 +117,71 @@ class PublishingBridgeTests(unittest.TestCase):
         info = self.bridge.publication_overview(self.book["id"])
         self.assertEqual(len(info["operations"]), 4)
         self.assertEqual(info["platform_book"]["id"], "123456")
+
+    def test_current_book_share_only_current_book_and_safe_fields(self):
+        root = Path(self.tmp.name)
+        other_dir = root / "other-book"; other_dir.mkdir()
+        other = self.store.create_book(title="B-SECRET-TITLE", directory=other_dir)
+        confirmed_fields = {**FIELDS, "api_key": "sk-secret", "cookies": "cookie-secret",
+                            "raw_logs": "raw-log-secret", "other_books": [{"title": "OTHER-BOOK-SECRET"}]}
+        draft_fields = {**FIELDS, "book_title": "B-DRAFT-TITLE", "api_key": "sk-secret",
+                        "cookies": "cookie-secret", "raw_logs": "raw-log-secret",
+                        "other_books": [{"title": "OTHER-BOOK-SECRET"}]}
+        with self.store.transaction() as db:
+            db.execute("UPDATE release_profiles SET fields_json=? WHERE id=?",
+                       (canonical_json({"fields": confirmed_fields}), self.profile_id))
+            db.execute(
+                "INSERT INTO release_profiles(id,book_id,version,status,file_path,raw_sha256,fields_json,cover_prompt,cover_strategy,created_at,request_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                ("release-b", other["id"], 1, "draft", str(root / "b.md"), "sha-b",
+                 canonical_json({"fields": draft_fields}), "封面", "platform_auto_cover", now(), "draft-profile-b"),
+            )
+            db.execute("UPDATE books SET platform_book_id=?,platform_title=?,platform_book_mode=? WHERE id=?",
+                       ("123456", "平台书名", "完本模式", self.book["id"]))
+            db.execute("INSERT INTO proposals(id,book_id,version,status,payload_json,digest,created_at) VALUES(?,?,?,?,?,?,?)",
+                       ("prop-a", self.book["id"], 1, "confirmed", "{}", "digest-a", now()))
+            db.execute("INSERT INTO proposals(id,book_id,version,status,payload_json,digest,created_at) VALUES(?,?,?,?,?,?,?)",
+                       ("prop-b", other["id"], 1, "confirmed", "{}", "digest-b", now()))
+            db.execute("INSERT INTO artifact_versions(id,book_id,kind,version_digest,manifest_json,created_at) VALUES(?,?,?,?,?,?)",
+                       ("art-a", self.book["id"], "draft", "digest-a", "{}", now()))
+            db.execute("INSERT INTO artifact_versions(id,book_id,kind,version_digest,manifest_json,created_at) VALUES(?,?,?,?,?,?)",
+                       ("art-b", other["id"], "draft", "digest-b", "{}", now()))
+            db.execute(
+                "INSERT INTO writing_runs(id,book_id,proposal_id,mode,target_chapters_json,status,artifact_version_id,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                ("run-approved", self.book["id"], "prop-a", "drafting", "[1,2,3]", "approved", "art-a", now()),
+            )
+            db.execute(
+                "INSERT INTO writing_runs(id,book_id,proposal_id,mode,target_chapters_json,status,artifact_version_id,superseded_by_run_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                ("run-superseded", self.book["id"], "prop-a", "drafting", "[9]", "approved", "art-a", "run-approved", now()),
+            )
+            db.execute(
+                "INSERT INTO writing_runs(id,book_id,proposal_id,mode,target_chapters_json,status,created_at) VALUES(?,?,?,?,?,?,?)",
+                ("run-pending", self.book["id"], "prop-a", "drafting", "[4,5]", "awaiting_review", now()),
+            )
+            db.execute(
+                "INSERT INTO writing_runs(id,book_id,proposal_id,mode,target_chapters_json,status,artifact_version_id,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                ("run-b", other["id"], "prop-b", "drafting", "[7]", "approved", "art-b", now()),
+            )
+        share = self.bridge.current_book_share(self.book["id"])
+        self.assertEqual(share["contract"], "penzhen-current-book@1")
+        self.assertEqual(share["book"], {"id": self.book["id"], "title": "测试书", "directory": self.book["directory"]})
+        self.assertEqual(share["release_profile"]["book_title"], FIELDS["book_title"])
+        self.assertEqual(share["platform"], {"book_id": "123456", "title": "平台书名", "mode": "完本模式"})
+        self.assertEqual(share["gate"], {"approved_chapters": [1, 2, 3], "pending": [4, 5]})
+        self.assertEqual(share["excluded"], ["other_books", "model_config", "api_keys", "cookies", "raw_logs"])
+        self.assertIn("online=true", share["diagnostics"]["summary"])
+        self.assertIn("connected=true", share["diagnostics"]["summary"])
+        self.assertIn("logged_in=true", share["diagnostics"]["summary"])
+        serialized = json.dumps(share, ensure_ascii=False)
+        for secret in ("B-SECRET-TITLE", other["directory"], "B-DRAFT-TITLE", "sk-secret",
+                       "cookie-secret", "raw-log-secret", "OTHER-BOOK-SECRET"):
+            self.assertNotIn(secret, serialized)
+        # 只有草稿的书不共享任何发布资料字段。
+        other_share = self.bridge.current_book_share(other["id"])
+        self.assertIsNone(other_share["release_profile"])
+        self.assertEqual(other_share["gate"], {"approved_chapters": [7], "pending": []})
+        self.assertNotIn("B-DRAFT-TITLE", json.dumps(other_share, ensure_ascii=False))
+        with self.assertRaises(NotFoundError):
+            self.bridge.current_book_share("missing-book")
 
 
 if __name__=="__main__": unittest.main()
