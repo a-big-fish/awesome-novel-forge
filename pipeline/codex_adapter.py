@@ -15,12 +15,13 @@ import os
 import subprocess
 import threading
 import time
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any
 
 from .process_utils import terminate_process_tree
-
 
 EventCallback = Callable[[dict[str, Any]], None]
 
@@ -217,6 +218,7 @@ class CodexExecAdapter:
         *,
         cancel_event: threading.Event | None = None,
         on_event: EventCallback | None = None,
+        launch_guard=None,
     ) -> CodexRunOutcome:
         command = self.preflight(request)
         last_path = Path(request.last_message_path).resolve()
@@ -250,18 +252,19 @@ class CodexExecAdapter:
             resumed=bool(request.resume_session_id),
         )
         try:
-            process = subprocess.Popen(
-                command,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-                cwd=str(Path(request.cwd).resolve()),
-                env=env,
-            )
+            with launch_guard() if launch_guard else nullcontext():
+                process = subprocess.Popen(
+                    command,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                    cwd=str(Path(request.cwd).resolve()),
+                    env=env,
+                )
         except OSError as exc:
             outcome.state = "launch_error"
             outcome.error = f"Codex 启动失败：{exc}"
@@ -354,6 +357,8 @@ class CodexExecAdapter:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             terminate_process_tree(process)
+            if launch_guard:
+                process.wait()  # 远程名额等进程退出后交还。
         for thread in threads:
             thread.join(timeout=5)
         for pipe in (process.stdin, process.stdout, process.stderr):

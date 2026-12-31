@@ -7,6 +7,7 @@ P1 只开放本机新书登记、开书建议、回答问题与确认；所有 P
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import pathlib
@@ -14,23 +15,28 @@ import re
 import secrets
 import threading
 import time
-import difflib
-from itertools import zip_longest
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from itertools import zip_longest
 from typing import Any
 
 from . import __version__
+from .author_verify import AuthorPreviewVerifier
+from .authorizations import ContinueAuthorizationService
 from .book_admin import BookAdminService
 from .book_locks import BookLockService
+from .console import read_console
 from .documents import DocumentService
-from .errors import AuthorizationError, ConflictError, NotFoundError, PipelineError, ValidationError
 from .environment import EnvironmentService, SetupActionManager
 from .error_catalog import CATALOG
-from .authorizations import ContinueAuthorizationService
-from .author_verify import AuthorPreviewVerifier
-from .console import read_console
+from .errors import (
+    AuthorizationError,
+    ConflictError,
+    NotFoundError,
+    PipelineError,
+    ValidationError,
+)
 from .gates import project_writing_gate
 from .global_review import GlobalReviewService
 from .market_context import ReportMarketContextProvider, market_report_library
@@ -38,18 +44,17 @@ from .market_workbench import MarketWorkbenchService
 from .metrics import RequestMetrics, metrics_report, normalized_route
 from .observability import PerformanceRecorder, default_logger
 from .proposals import CodexProposalGenerator, ProposalGenerationError, ProposalService
-from .publishing import PublishingBridge
 from .publisher_http import HttpPublisherGateway
-from .release_profiles import ReleaseProfileNotDue, ReleaseProfileService
-from .remote_access import RemoteAccessPolicy
+from .publishing import PublishingBridge
+from .release_profiles import ReleaseProfileService
 from .settings import AppSettingsService
 from .skills_pin import PinnedSkillSnapshot, load_project_snapshot
 from .status import CURRENT_PHASE, FEATURE_STATE, PHASES
-from .store import DEFAULT_DB, PipelineStore, ROOT, canonical_json, now
+from .store import DEFAULT_DB, ROOT, PipelineStore, canonical_json, now
 from .supervisor import SupervisorService
-from .writing import WritingRunService
-from .workspaces import create_workspace, pick_local_directory
 from .workspace_integrity import WorkspaceIntegrity
+from .workspaces import create_workspace, pick_local_directory
+from .writing import WritingRunService
 
 DEFAULT_PORT = 8650
 DEFAULT_WEB_DIR = ROOT / "web" / "pipeline_v4"
@@ -106,7 +111,7 @@ class PipelineHTTPServer(ThreadingHTTPServer):
         market_context_provider=None,
         author_preview_verifier=None,
         workspace_integrity=None,
-        remote_policy=None,
+
         document_service=None,
         global_review_service=None,
         supervisor_service=None,
@@ -120,7 +125,7 @@ class PipelineHTTPServer(ThreadingHTTPServer):
         market_workbench_service=None,
     ):
         self.store = store
-        self.remote_policy = remote_policy
+
         self.metrics = RequestMetrics()
         self.snapshot = snapshot
         self.quiet = quiet
@@ -483,9 +488,7 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
             "writing_runs": self.server.writing_service.list_for_book(book_id),
             "integrity": integrity,
         }
-        if self.server.remote_policy:
-            detail["book_lock"] = self._active_book_lock(book_id)
-            return detail
+
         detail["release_profile"] = self.server.release_profile_service.existing(book_id)
         try:
             detail["documents"] = self.server.documents.list_documents(book_id)
@@ -573,11 +576,7 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
-        if self.server.remote_policy:
-            try:
-                self.server.remote_policy.authorize_route("GET", parsed.path)
-            except PipelineError as exc:
-                return self._send_error(exc)
+
         if parsed.path == "/api/pipeline/health":
             return self.send_json(self.health_payload())
         if parsed.path == "/api/pipeline/metrics":
@@ -591,8 +590,8 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                     "current_phase": CURRENT_PHASE,
                     "phases": PHASES,
                     "features": FEATURE_STATE,
-                    "role": "guest" if self.server.remote_policy else "author",
-                    "remote_root": str(self.server.remote_policy.root) if self.server.remote_policy else None,
+                    "role": "author",
+                    "remote_root": None,
                     "note": "未列出的功能尚未开放；市场情报模块保持独立，不在此调用。",
                 })
         match = re.fullmatch(r"/api/pipeline/books/([A-Za-z0-9-]+)", parsed.path)
@@ -642,7 +641,7 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                     raise ConflictError("这份规划不是当前最新确认版本下的待审规划，不能审阅")
                 book = self.server.store.get_book(run["book_id"])
                 base = pathlib.Path(book["directory"]).resolve()
-                if self.server.remote_policy: self.server.remote_policy.ensure_existing_book(base)
+
                 files = []
                 folders = ("设定", "大纲") if run["mode"] == "planning" else ("正文",)
                 show_all = urllib.parse.parse_qs(parsed.query).get("all") == ["1"]
@@ -928,8 +927,7 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         try:
-            if self.server.remote_policy:
-                self.server.remote_policy.authorize_route("POST", parsed.path)
+
             key = self._require_write_auth()
             body = self._json_body()
             if parsed.path == "/api/pipeline/settings/publisher":
@@ -988,8 +986,7 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                     "parent_directory": str(body.get("parent_directory", "")),
                     "folder_name": str(body.get("folder_name", "")),
                 }
-                if self.server.remote_policy:
-                    payload["parent_directory"] = str(self.server.remote_policy.inside(payload["parent_directory"], "工作目录父路径"))
+
                 cached = self.server.store.run_command(key, "workspace.create", payload)
                 if cached is not None:
                     return self.send_json(cached, 200)
@@ -1045,8 +1042,7 @@ class PipelineRequestHandler(SimpleHTTPRequestHandler):
                     return self.send_json(cached, 200)
                 title = str(payload["title"]).strip()
                 directory = pathlib.Path(str(payload["directory"]))
-                if self.server.remote_policy:
-                    directory = self.server.remote_policy.ensure_existing_book(directory)
+
                 if not directory.is_absolute() or not directory.is_dir():
                     raise ValidationError("请填写本机已存在书目录的绝对路径")
                 if not title:
@@ -1397,30 +1393,19 @@ def create_server(
     publisher_runtime=None,
     settings_service=None,
     market_workbench_service=None,
-) -> PipelineHTTPServer:
+) -> ThreadingHTTPServer:
     if host not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("笔阵 MVP 仅允许监听本机回环地址")
+    if remote_root is not None:
+        from .remote_server import create_guest_server
+        return create_guest_server(remote_root, host, port, db_path)
+    if port == 8651:
+        raise ValueError("8651 仅供独立朋友实例使用，需要 --remote-root")
     static = pathlib.Path(web_dir or DEFAULT_WEB_DIR)
     if not (static / "index.html").is_file():
         raise ValueError(f"P0 界面目录缺少 index.html：{static}")
     snapshot = load_project_snapshot()
-    remote_policy = None
-    if remote_root is not None:
-        remote_dir = pathlib.Path(remote_root).expanduser().resolve()
-        remote_policy = RemoteAccessPolicy(remote_dir)
-        if db_path is None:
-            db_path = remote_dir / ".penzhen" / "pipeline.db"
-        db_path = pathlib.Path(db_path).resolve()
-        remote_policy.inside(db_path, "远程数据库")
-        # A remote process must never silently inherit the author's gateway key.
-        model_config = pathlib.Path(os.environ.get("PEN_PIPELINE_MODEL_CONFIG") or remote_dir / ".penzhen" / "model-config.json").resolve()
-        remote_policy.inside(model_config, "远程模型配置")
-        os.environ["PEN_PIPELINE_MODEL_CONFIG"] = str(model_config)
-        os.environ["PLATFORM_REPORT_DIR"] = str(remote_dir / "市场资料")
     store = PipelineStore(db_path)
-    if remote_policy:
-        for existing in store.list_books():
-            remote_policy.ensure_existing_book(existing["directory"])
     return PipelineHTTPServer(
         (host, port), store, snapshot, static, quiet=quiet, proposal_generator=proposal_generator,
         writing_service=writing_service, writing_gate=writing_gate,
@@ -1430,7 +1415,7 @@ def create_server(
         market_context_provider=market_context_provider,
         author_preview_verifier=author_preview_verifier,
         workspace_integrity=workspace_integrity,
-        remote_policy=remote_policy,
+
         document_service=document_service,
         global_review_service=global_review_service,
         supervisor_service=supervisor_service,
@@ -1453,8 +1438,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--remote-root", default=os.environ.get("PEN_PIPELINE_REMOTE_ROOT"))
     args = parser.parse_args(argv)
     server = create_server(host=args.host, port=args.port, db_path=args.database, remote_root=args.remote_root)
-    print(f"笔阵 MVP P0 只读工作台：http://{args.host}:{server.server_port}/")
-    print("本阶段只读；真实平台动作未开放。按 Ctrl+C 停止。")
+    print(f"笔阵{'朋友实例' if args.remote_root else '本机工作台'} http://{args.host}:{server.server_port}/")
+    print("按 Ctrl+C 停止。")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

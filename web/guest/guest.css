@@ -1,0 +1,122 @@
+/* 复用 pipeline_v4 的书桌、文档、任务控制台，只补充共享工作流的布局。 */
+[hidden]{display:none!important}
+body{height:100dvh}
+button,a{touch-action:manipulation}
+:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
+button:disabled{opacity:.58;cursor:wait}
+.sidebar{padding-bottom:16px}
+.shelf{margin-top:26px;border-top:1px solid #ffffff24;padding-top:14px}
+.shelf-head{display:flex;justify-content:space-between;align-items:center;padding:0 10px;color:#cfc8af;font-size:13px}
+.shelf-head button,.shelf-book{color:#e4e9e4;background:transparent;cursor:pointer;border:0;font-size:13px}
+.shelf-head button{color:#f0cc80;padding:6px}
+#book-list{margin:6px 0 22px;max-height:27vh;overflow:auto}
+.shelf-book{display:block;width:100%;padding:10px 14px;text-align:left;border-radius:5px;overflow-wrap:anywhere}
+.shelf-book:hover,.shelf-book.chosen{background:#ffffff12;color:#fff}
+.shelf-book.chosen{box-shadow:inset 3px 0 var(--gold)}
+.feedback{margin-top:auto}
+.repo-link{margin:7px 0}
+.issue{color:#f3f1df;font-size:13px;justify-content:center;background:#ffffff09}
+.repo-link:hover{background:#ffffff14}
+.side-note{margin-top:10px;padding-top:13px}
+.side-note small{line-height:1.6}
+main{padding:24px clamp(22px,3vw,68px) 76px;overflow-wrap:anywhere;scrollbar-gutter:stable}
+.topbar{padding-bottom:18px;margin-bottom:22px;flex-wrap:wrap}
+.topbar-actions{gap:8px}
+.topbar h2{margin-bottom:0}
+#context{text-transform:none;max-width:65ch}
+#stats{cursor:pointer;white-space:nowrap}
+#notice:not(:empty){padding:13px 16px;border-left:4px solid var(--cinnabar);background:#f6e3d6;color:#702d20;margin-bottom:16px}
+#notice a{color:inherit}
+#notice button{margin-left:12px}
+.shelf-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(245px,1fr));gap:18px}
+.shelf-grid .book-card{text-align:left;min-height:118px}
+article{max-width:1680px;margin-inline:auto}
+.create-form{max-width:840px;margin-inline:auto}
+.proposal-head>.action-row{margin-top:0}
+article label{display:block;font-weight:600;margin:18px 0 8px}
+article input,article textarea,dialog textarea{width:100%;display:block;margin:8px 0;font:400 16px/1.85 "Microsoft YaHei UI",sans-serif}
+article textarea{min-height:100px}
+article p{line-height:1.85;white-space:pre-wrap}
+article pre{font:16px/2 "Microsoft YaHei UI",sans-serif;white-space:pre-wrap;overflow-wrap:anywhere}
+article h2,article h3,dialog h3{font-family:"STZhongsong","SimSun",serif}
+article details{margin-block:18px}
+article summary{color:var(--pine);font-size:14px;cursor:pointer;font-weight:700}
+.proposal-draft{max-width:1100px;margin:0 auto}
+.opening-content h3,.questions h3{font-size:21px;line-height:1.4;border-top:1px solid var(--line);padding-top:22px;margin:26px 0 12px;color:var(--pine)}
+.passage{display:grid;grid-template-columns:1fr 84px;align-items:start;gap:10px;border-radius:6px;margin:2px -8px 7px;padding:6px 8px}
+.passage:hover,.passage:focus-within{background:#eaece1}
+.passage p{grid-column:1;grid-row:1;margin:0;user-select:text;cursor:text;line-height:1.95}
+.passage button{grid-column:2;grid-row:1;color:var(--pine);padding:7px;font-size:13px}
+.passage button:hover{background:#d7e3d7}
+.questions .action-row{margin-bottom:22px}
+.questions .secondary-button{white-space:normal;text-align:left}
+dialog{width:min(650px,92vw);padding:26px;background:var(--paper-strong);color:var(--ink);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow)}
+dialog::backdrop{background:#0c201bb3}
+dialog .section-head{margin-top:0}
+#change-error{color:var(--cinnabar);font-size:14px}
+.documents-layout{grid-template-columns:clamp(238px,21vw,342px) minmax(0,1fr);gap:20px;align-items:start}
+.documents-list-panel{max-height:calc(100dvh - 100px);top:0;padding:18px;overscroll-behavior:contain}
+.documents-list-panel .doc-group{margin:14px 0 0}
+.doc-group summary{padding:7px 0;font-size:13px}
+.doc-file{display:block;text-align:left;width:100%;font-size:14px;line-height:1.5;margin:4px 0;white-space:normal;overflow-wrap:anywhere}
+.doc-file.on{background:#eaf1e6;font-weight:700}
+.documents-editor-panel h2{margin-top:0}
+.manuscript-tools{position:sticky;top:0;z-index:2;background:var(--paper-strong);padding:10px 0;margin:0;border-bottom:1px solid var(--line)}
+.manuscript-tools strong{flex:1 1 15em;min-width:0;font-size:14px;color:var(--pine)}
+.manuscript-tools small{color:var(--cinnabar)}
+.manuscript-tools button{padding:7px 13px;font-size:14px}
+.md-view.manuscript{max-width:56em;margin:1.5em auto 2em;font:400 clamp(16px,1vw,18px)/1.95 "STZhongsong","Songti SC","SimSun",serif;letter-spacing:.015em}
+.manuscript :is(h1,h2,h3,h4,h5,h6){font-family:"Microsoft YaHei UI",sans-serif;line-height:1.55;color:var(--pine);margin:1.6em 0 .65em}
+.manuscript h1{font-size:1.6em}
+.manuscript h2{font-size:1.32em;border-bottom:1px solid var(--line);padding-bottom:.35em}
+.manuscript h3{font-size:1.12em;border-left:3px solid var(--gold);padding-left:.65em}
+.manuscript :is(h4,h5,h6){font-size:1em}
+.manuscript>:first-child{margin-top:0}
+.manuscript li+li{margin-top:.55em}
+.manuscript li::marker{color:var(--pine);font-weight:700}
+.manuscript hr{border:0;border-top:1px solid var(--line);margin:2em 0}
+.manuscript pre{white-space:pre;line-height:1.65}
+.manuscript pre code{background:transparent}
+.md-table{overflow-x:auto}
+.manuscript table{font:400 .94em/1.75 "Microsoft YaHei UI",sans-serif}
+.manuscript :is(th,td){padding:.6em .85em;min-width:5em;word-break:normal}
+.manuscript th{background:#e6eee5;color:var(--pine)}
+.manuscript tbody tr:nth-child(even){background:#a9864810}
+.manuscript tbody tr:hover{background:#a986481c}
+@media(max-width:720px){
+  .manuscript-tools{gap:6px}
+  .manuscript-tools strong{flex-basis:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .manuscript-tools button{font-size:13px;padding:6px 9px}
+  .manuscript table{min-width:30em}
+}
+.documents-editor-panel label:first-child{margin-top:0}
+.documents-editor-panel .doc-editor-textarea{min-height:50dvh;font:17px/2 "STZhongsong","SimSun",serif;padding:20px}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:1px;background:var(--line);border:1px solid var(--line)}
+.metrics>div{background:var(--paper-strong);padding:18px}
+.metrics dt{font-size:13px;color:var(--ink-soft)}
+.metrics dd{font:600 22px/1.5 Consolas,"Microsoft YaHei UI",monospace;margin:8px 0 0;color:var(--pine)}
+.task-console pre{min-height:80px;max-height:24dvh}
+.task-console.collapsed header{border-bottom:0}
+@media(max-width:980px){
+  .sidebar{display:grid;grid-template-columns:1fr auto;gap:8px;padding:12px 16px}
+  .brand{padding:0}.brand p,.shelf,.feedback a:first-child{display:none}
+  .brand h1{font-size:21px}.seal{width:32px;height:32px;font-size:18px}
+  .sidebar nav{grid-column:1/-1;grid-row:2;flex-wrap:nowrap;overflow:auto;gap:4px}
+  .sidebar .nav-item{font-size:13px;white-space:nowrap;padding:10px;gap:5px}
+  .feedback{grid-column:2;grid-row:1;margin:0}.issue{margin:0;padding:6px}
+  main{padding:16px}.topbar{gap:12px}.topbar-actions{justify-content:flex-start}
+  .documents-layout{grid-template-columns:210px minmax(0,1fr);gap:12px}
+  .documents-list-panel,.documents-editor-panel{padding:12px}
+  .task-console{margin:0 4px 4px}.task-console header{gap:6px;flex-wrap:wrap}
+}
+@media(max-width:720px){
+  .documents-layout{grid-template-columns:1fr}
+  .documents-list-panel{position:static;max-height:32dvh}
+  article .proposal-head{margin-bottom:12px;gap:8px}
+  .topbar-actions>*{max-width:100%}
+  .passage{grid-template-columns:1fr 60px;gap:2px}
+  .passage button{padding:4px}
+  .task-console-actions{margin-left:auto}
+  #task-console-command{order:3;flex-basis:100%;font-size:11px}
+  .task-console pre{max-height:18dvh}
+}

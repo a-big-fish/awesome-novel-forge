@@ -1,4 +1,6 @@
-# 公网访问与多用户安全边界（设计，不是已启用）
+# 公网访问与多用户安全边界（历史备忘）
+
+> 2026-12-31 共享书桌请使用[当前 PRD](../pipeline/PRD_PUBLIC_FRIEND_ACCESS.md)和[运行说明](GUEST_RUNBOOK.md)。以下旧试验的范围、权限、验收结果不适用于新版，禁止将 8650 接入公网。
 
 > 2026-12-24 作者决定：先完善本地 MVP，公网共创/沙箱/审批 agent 后置。产品范围、安全验收与阶段门以 [公网共创访问与意图审批 PRD（后置草案）](../pipeline/PRD_REMOTE_ACCESS_APPROVAL.md) 为准；本文保留为安全技术备忘与已落盘的应用层试验说明，不代表已上线。
 
@@ -31,13 +33,9 @@
 5. **凭据与网络**：公网进程使用只读代理或独立受限 API Key，设置每日额度；屏蔽子进程向外网任意连接，平台发布器不进入该环境。日志、错误、导出不得返回 Key/Cookie/完整正文。
 6. **审计与备份**：记录谁在何时调用哪些路由，备份只留在作者侧；朋友本地稿可下载/导出，但不删除作者数据。
 
-### Cloudflare 操作清单（待做，不要现在执行）
+### 远程入口
 
-- 安装 `cloudflared`，`cloudflared tunnel login`；
-- `cloudflared tunnel create novel-forge`，写本地 config，ingress 指向 `http://127.0.0.1:8650`；
-- 在 Cloudflare DNS 为子域建立 tunnel；在 Access 建只允许朋友邮箱的 application；
-- 应用侧必须先完成角色隔离、目录根限制与独立运行账号，再启用 tunnel；
-- 本地仍可单独用 `http://127.0.0.1:8650/`；禁止 `--host 0.0.0.0` 或直接端口转发。
+旧试验部署清单已撤下。后续只考虑受 Access 保护的独立 8651 入口，具体顺序见[运行说明](GUEST_RUNBOOK.md)。
 
 ## GitHub
 

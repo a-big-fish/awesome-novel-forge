@@ -2,6 +2,8 @@
 
 适用：Windows 本地单作者 MVP，`pipeline/` 主线。生产库默认 `db/pipeline.db`，不要用 `db/ui-demo.db` 代替。
 
+朋友书桌单独运行。配置文件、启动参数和停用步骤见[远程启动与参数手册](GUEST_RUNBOOK.md)。
+
 ## 1. 启动与停止
 
 ```powershell
@@ -79,7 +81,7 @@ Copy-Item db\pipeline.db .local-tools\pipeline-before-YYYYMMDD.db
 | 一键启动没有检查发布器/Chrome/登录 | 先打开“装配发布工作台”开关；关闭时按设计只处理写作环境。 |
 | 市场页没有报告/生成失败 | 检查 `market_jobs` 与 `GET /api/pipeline/market/workbench?kind=market|platform`；生成会调用本机 Codex CLI 与模型。 |
 | 发布器已在运行但共享范围不同 | 先停止发布器，再从当前书重新启动；不要用父目录全量共享。 |
-| 远程 guest 访问 setup/logs/locks 被拒 | 预期行为；远程/公网仍后置，不启用。 |
+| 远程 guest 访问 setup/logs/locks 被拒 | 预期行为；远程试用走[独立朋友实例](GUEST_RUNBOOK.md)。 |
 | 迁移后异常 | 停止服务，保留日志，使用迁移前备份恢复；不要手工改 `user_version`。 |
 
 ## 6. 测试
@@ -94,4 +96,4 @@ node --check web/pipeline_v4/app.js
 - 真实平台开书/发布/返修必须由作者明确确认；不要用脚本自动处理登录/验证码。
 - 发布器持久幂等是硬门；未知回执不要换新键重试。
 - 不提交 `.lllm_config`、`db/pipeline.db`、`.local-tools/`、`.pipeline-runtime/`、Cookie、API Key 或完整私有正文。
-- 公网/远程、OS 级沙箱、审批 agent 未启用；不要自行开 8651 或 Cloudflare 路由。
+- [朋友书桌](GUEST_RUNBOOK.md)与作者工作台使用独立数据库。同一 Windows 用户下没有操作系统级隔离。

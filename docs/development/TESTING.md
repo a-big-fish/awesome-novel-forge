@@ -5,7 +5,7 @@
 | 层 | 目的 | 位置 |
 |---|---|---|
 | 模块单测 | 每个独立模块的正常/拒绝/幂等/边界 | `tests/test_pipeline_*.py` |
-| 服务端测试 | 路由、鉴权、幂等、远程 guest 屏蔽、指标/日志 | `tests/test_pipeline_server*.py`、`test_pipeline_metrics.py`、`test_pipeline_remote_access.py` |
+| 服务端测试 | 路由、鉴权、幂等、远程 guest 屏蔽、指标/日志 | `tests/test_pipeline_server*.py`、`test_pipeline_metrics.py`、`test_pipeline_remote_access.py`、`test_pipeline_guest.py` |
 | 跨模块集成 | 文档→写作→Gate→返修→监督→发布共享→观测 | `tests/test_pipeline_local_integration.py` |
 | 性能冒烟 | 50 次文档保存、检测点记录、指标聚合 | `tests/test_pipeline_performance_smoke.py` |
 | 浏览器烟雾 | 隔离临时库 + 无头 Chrome 检查新 UI 视图/保存/无 JS 错误 | 一次性脚本，不依赖仓库内浏览器；见下 |
@@ -69,5 +69,5 @@ node --check web/pipeline_v4/app.js
 - 未调用真实 Codex 生成；真实模型质量/费用不在本轮测试范围。
 - 未触发真实平台开书/发布/返修；真实平台端到端需作者本人登录后复验。
 - 未在缺依赖的干净机器上真实下载/安装发布器。
-- 公网/远程、OS 级沙箱、审批 agent 未启用，未做真实越界测试。
+- 朋友书桌的[定向用例与验收说明](GUEST_RUNBOOK.md)区分模拟审批、真实登录及模型调用。手测时确认同一书桌的两个成员可见同一本书，预览切换不丢草稿，保存后可查看差异，ZIP 仅含设定、大纲和正文。没有 OS 级沙箱，未做真实越界测试。
 - 旧发布器全量 pytest 未在本轮重跑；只跑本仓新流水线测试。

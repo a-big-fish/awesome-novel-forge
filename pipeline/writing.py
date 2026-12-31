@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 import threading
 import time
@@ -11,11 +10,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .codex_adapter import CodexExecAdapter, CodexRunOutcome, CodexRunRequest
-from .codex_runtime import load_codex_runtime
 from .authorizations import ContinueAuthorizationService
 from .book_locks import BookLockService
-from .contracts import SCHEMA_PATH as TASK_SCHEMA_PATH, parse_task_envelope
+from .codex_adapter import CodexExecAdapter, CodexRunOutcome, CodexRunRequest
+from .codex_runtime import load_codex_runtime
+from .contracts import SCHEMA_PATH as TASK_SCHEMA_PATH
+from .contracts import parse_task_envelope
 from .documents import DocumentService
 from .errors import ConflictError, NotFoundError, ValidationError
 from .proposals import ProposalService
@@ -61,12 +61,14 @@ class WritingRunService:
         documents: DocumentService | None = None,
         perf: Any = None,
         logger: Any = None,
+        runtime_loader=None,
     ):
         self.store = store
         self.snapshot = snapshot
         self.artifact_root = Path(artifact_root).resolve()
         self.codex_home = Path(codex_home).resolve()
         self.adapter = adapter or CodexExecAdapter()
+        self.runtime_loader = runtime_loader
         self.timeout_seconds = timeout_seconds
         self.locks = locks or BookLockService(store)
         self.documents = documents or DocumentService(store, locks=self.locks)
@@ -302,7 +304,7 @@ class WritingRunService:
                     "这是作者明确回答过的偏好，不要重复问同一问题；按此完成本轮规划，仍须遵守停点、范围和最终结果信封契约。",
                 ])})
             try:
-                runtime = load_codex_runtime()
+                runtime = (self.runtime_loader or load_codex_runtime)()
             except ValidationError as exc:
                 self._fail_run(run_id, book_id, str(exc), event_kind="writing.run.gateway_refused")
                 return self.get(run_id)

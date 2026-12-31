@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Protocol
 
 from .codex_adapter import CodexExecAdapter, CodexRunRequest
 from .codex_runtime import load_codex_runtime
@@ -279,7 +280,8 @@ class CodexProposalGenerator:
 
 
 class ProposalService:
-    def __init__(self, store: PipelineStore, generator: ProposalGenerator):
+    def __init__(self, store: PipelineStore, generator: ProposalGenerator, *, before_commit=None):
+        self.before_commit = before_commit
         self.store = store
         self.generator = generator
 
@@ -335,6 +337,8 @@ class ProposalService:
         payload = {"idea": idea, "answers": [], "draft": draft, "market_intel_ref": market_intel_ref}
         digest = payload_digest(payload)
         with self.store.transaction(immediate=True) as db:
+            if self.before_commit:
+                self.before_commit(db, request_id)
             version = int(db.execute(
                 "SELECT COALESCE(MAX(version),0)+1 FROM proposals WHERE book_id=?", (book_id,)
             ).fetchone()[0])
@@ -404,6 +408,8 @@ class ProposalService:
         identifier = new_id("proposal"); timestamp = now()
         digest = payload_digest(payload)
         with self.store.transaction(immediate=True) as db:
+            if self.before_commit:
+                self.before_commit(db, request_id)
             version = int(db.execute("SELECT COALESCE(MAX(version),0)+1 FROM proposals WHERE book_id=?", (book_id,)).fetchone()[0])
             db.execute("UPDATE proposals SET status='superseded' WHERE id IN (SELECT id FROM proposals WHERE book_id=? AND status IN ('draft','confirmed'))", (book_id,))
             db.execute(

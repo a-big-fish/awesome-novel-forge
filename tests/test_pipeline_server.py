@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import tempfile
 import threading
 import time
@@ -1311,102 +1310,219 @@ class PipelineSupervisorPerfTests(unittest.TestCase):
 
 class PipelineRemoteBookDetailTests(unittest.TestCase):
     def setUp(self):
+        from pipeline.remote_access import HOST, DeskMembership, RemoteAccessPolicy
+        from pipeline.remote_server import GuestServer
+
+        class TestIdentity:
+            owner = "fixture"
+            membership = DeskMembership({"emails": ["a@example.test", "b@example.test"]})
+
+            def enabled(self):
+                return True
+
+            def verify(self, token):
+                identities = {
+                    "fixture-assertion": ("a@example.test", "first"),
+                    "other": ("b@example.test", "second"),
+                    "changed": ("a@example.test", "new-subject"),
+                    "reused": ("b@example.test", "first"),
+                    "outsider": ("outside@example.test", "third"),
+                }
+                email, sub = identities[token]
+                return {"type": "app", "email": email, "sub": sub, "iat": 1, "exp": 4102444800}
+
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name) / "remote"
-        self.root.mkdir()
-        self._old_model = os.environ.get("PEN_PIPELINE_MODEL_CONFIG")
-        self._old_report = os.environ.get("PLATFORM_REPORT_DIR")
-        self.server = create_server(
-            port=0, db_path=self.root / ".penzhen" / "pipeline.db", quiet=True, remote_root=self.root
-        )
+        self.root = Path(self.tmp.name)
+        policy = RemoteAccessPolicy(self.root)
+        policy.books.mkdir()
+        self.server = GuestServer(("127.0.0.1", 0), policy, TestIdentity())
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.base = f"http://127.0.0.1:{self.server.server_port}"
+        self.headers = {"Host": HOST, "Cf-Access-Jwt-Assertion": "fixture-assertion", "Origin": "https://" + HOST}
+        self.headers["X-Pipeline-Session"] = self.request("bootstrap")["session"]
 
     def tearDown(self):
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=3)
-        if self._old_model is None:
-            os.environ.pop("PEN_PIPELINE_MODEL_CONFIG", None)
-        else:
-            os.environ["PEN_PIPELINE_MODEL_CONFIG"] = self._old_model
-        if self._old_report is None:
-            os.environ.pop("PLATFORM_REPORT_DIR", None)
-        else:
-            os.environ["PLATFORM_REPORT_DIR"] = self._old_report
         self.tmp.cleanup()
 
-    def test_guest_book_detail_strips_sensitive_sections(self):
-        book_dir = self.root / "book"
-        book_dir.mkdir()
-        book = self.server.store.create_book(title="远程书", directory=book_dir)
-        with urllib.request.urlopen(
-            self.base + f"/api/pipeline/books/{book['id']}", timeout=10
-        ) as response:
-            detail = json.loads(response.read().decode("utf-8"))
-        for key in (
-            "release_profile",
-            "documents",
-            "global_reviews",
-            "supervisor_sessions",
-            "publisher_share",
-        ):
-            self.assertNotIn(key, detail)
-        self.assertIn("book", detail)
-        self.assertIn("book_lock", detail)
+    def request(self, path, payload=None, *, key="fixture", headers=None):
+        data = json.dumps(payload).encode() if payload is not None else None
+        request = urllib.request.Request(self.base + "/api/pipeline/" + path, data=data,
+            headers={**(self.headers if headers is None else headers), "Content-Type": "application/json",
+                     "Idempotency-Key": key})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.load(response)
 
-    def test_guest_setup_readiness_and_locks_are_blocked(self):
-        book_dir = self.root / "book"
-        book_dir.mkdir()
-        book = self.server.store.create_book(title="远程书", directory=book_dir)
-        for path in (
-            "/api/pipeline/setup/readiness",
-            f"/api/pipeline/books/{book['id']}/locks",
-        ):
+    def test_identity_required_for_pages_and_api(self):
+        for path in ("/", "/guest.js", "/api/pipeline/bootstrap", "/api/pipeline/overview"):
+            for method in ("HEAD", "GET"):
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    urllib.request.urlopen(urllib.request.Request(self.base + path, method=method), timeout=10)
+                self.assertEqual(caught.exception.code, 401)
+        for headers in ({**self.headers, "Origin": "https://other.invalid"},
+                        {**self.headers, "X-Pipeline-Session": "invalid"}):
             with self.assertRaises(urllib.error.HTTPError) as caught:
-                urllib.request.urlopen(self.base + path, timeout=10)
+                self.request("books", {"title": "拒绝"}, headers=headers)
             self.assertEqual(caught.exception.code, 403)
+        self.assertEqual(self.server.store.list_books(), [])
 
-    def test_guest_rename_route_is_blocked(self):
-        book_dir = self.root / "book"
-        book_dir.mkdir()
-        book = self.server.store.create_book(title="远程书", directory=book_dir)
-        request = urllib.request.Request(
-            self.base + f"/api/pipeline/books/{book['id']}/rename",
-            data=json.dumps({"title": "新书名"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with self.assertRaises(urllib.error.HTTPError) as caught:
-            urllib.request.urlopen(request, timeout=10)
-        self.assertEqual(caught.exception.code, 403)
-        self.assertEqual(self.server.store.get_book(book["id"])["title"], "远程书")
+    def test_guest_login_recovery_is_html_only_on_home(self):
+        from pipeline.remote_access import HOST
 
-    def test_guest_settings_and_market_routes_are_blocked(self):
-        for method, path in [
-            ("GET", "/api/pipeline/settings"),
-            ("POST", "/api/pipeline/settings/publisher"),
-            ("GET", "/api/pipeline/market/workbench?kind=market"),
-            ("GET", "/api/pipeline/market/jobs/1"),
-            ("GET", "/api/pipeline/market/resources?workers=2&mode=http"),
-            ("POST", "/api/pipeline/market/jobs"),
-            ("POST", "/api/pipeline/market/jobs/1/cancel"),
-            ("POST", "/api/pipeline/market/generate"),
-            ("GET", "/api/pipeline/market/legacy-state"),
-            ("GET", "/api/pipeline/market/reports"),
-            ("GET", "/api/pipeline/market/reference"),
-        ]:
-            request = urllib.request.Request(
-                self.base + path,
-                data=b"{}" if method == "POST" else None,
-                headers={"Content-Type": "application/json"},
-                method=method,
-            )
+        for path in ("/", "/?returnTo=https://example.invalid", "/api/pipeline/bootstrap", "/guest.js"):
+            req = urllib.request.Request(self.base + path, headers={"Host": HOST, "Accept": "text/html"})
             with self.assertRaises(urllib.error.HTTPError) as caught:
-                urllib.request.urlopen(request, timeout=10)
-            self.assertEqual(caught.exception.code, 403, path)
+                urllib.request.urlopen(req, timeout=10)
+            error = caught.exception
+            self.assertEqual(error.code, 401)
+            self.assertIsNone(error.headers.get("Location"))
+            self.assertEqual(error.headers["Cache-Control"], "no-store")
+            body = error.read().decode()
+            self.assertNotIn("example.invalid", body)
+            if path.split("?")[0] == "/":
+                self.assertEqual(error.headers.get_content_type(), "text/html")
+                self.assertIn("/cdn-cgi/access/logout?returnTo=https%3A%2F%2F" + HOST + "%2F", body)
+                self.assertIn("重新登录", body)
+            else:
+                self.assertEqual(error.headers.get_content_type(), "application/json")
+                self.assertIn("error", json.loads(body))
 
+    def test_guest_key_outage_offers_retry_not_logout(self):
+        from unittest.mock import patch
+
+        from pipeline.remote_access import AccessKeysUnavailable
+
+        with patch.object(self.server.api.jobs.identity, "verify", side_effect=AccessKeysUnavailable):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(urllib.request.Request(self.base + "/", headers=self.headers), timeout=10)
+            self.assertEqual(caught.exception.code, 503)
+            body = caught.exception.read().decode()
+            self.assertIn("重试", body)
+            self.assertNotIn("logout", body)
+
+    def test_cloudflare_members_share_books_but_not_sessions(self):
+        from pipeline.remote_access import DeskMembership
+
+        self.server.api.jobs.identity.membership = DeskMembership(
+            {"membership": "cloudflare_access", "blocked_emails": ["b@example.test"]}
+        )
+        self.headers["X-Pipeline-Session"] = self.request("bootstrap")["session"]
+        book = self.request("books", {"title": "共享书稿"})
+        third = {**self.headers, "Cf-Access-Jwt-Assertion": "outsider"}
+        self.assertIn(book, self.request("overview", headers=third)["books"])
+        with self.assertRaises(urllib.error.HTTPError) as mixed:
+            self.request("books", {"title": "错误会话"}, headers=third)
+        self.assertEqual(mixed.exception.code, 403)
+        third["X-Pipeline-Session"] = self.request("bootstrap", headers=third)["session"]
+        new_book = self.request("books", {"title": "新成员的书"}, headers=third)
+        self.assertIn(new_book, self.request("overview")["books"])
+        with self.assertRaises(urllib.error.HTTPError) as blocked:
+            self.request("overview", headers={**self.headers, "Cf-Access-Jwt-Assertion": "other"})
+        self.assertEqual(blocked.exception.code, 401)
+
+    def test_shared_desk_separate_sessions_and_request_keys(self):
+        other = {**self.headers, "Cf-Access-Jwt-Assertion": "other"}
+        book = self.request("books", {"title": "共享稿"})
+        self.assertIn(book, self.request("overview", headers=other)["books"])
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.request("books", {"title": "错误会话"}, headers=other)
+        self.assertEqual(caught.exception.code, 403)
+        info = self.request("bootstrap", headers=other)
+        self.assertTrue(info["shared"])
+        other["X-Pipeline-Session"] = info["session"]
+        second = self.request("books", {"title": "第二本"}, headers=other)
+        self.assertIn(second, self.request("overview")["books"])
+        self.assertEqual(second, self.request("books", {"title": "第二本"}, headers=other))
+        with self.server.store.transaction() as db:
+            self.assertEqual(tuple(db.execute(
+                "SELECT count(*),count(DISTINCT actor) FROM guest_activity WHERE operation='books'"
+            ).fetchone()), (2, 2))
+        for token in ("changed", "outsider", "reused"):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                self.request("bootstrap", headers={**other, "Cf-Access-Jwt-Assertion": token})
+            self.assertEqual(caught.exception.code, 401)
+
+    def test_member_can_edit_and_export_shared_book_and_stale_save_conflicts(self):
+        import io
+        import zipfile
+
+        book = self.request("books", {"title": "共同创作"})
+        path = "books/" + book["id"]
+        folder = self.root / path / "设定"
+        folder.mkdir(exist_ok=True)
+        (folder / "人物.md").write_text("初稿", encoding="utf-8")
+        doc = self.request(path)["documents"][0]
+        other = {**self.headers, "Cf-Access-Jwt-Assertion": "other"}
+        other["X-Pipeline-Session"] = self.request("bootstrap", headers=other)["session"]
+        edit = {"path": doc["path"], "expected_sha256": doc["sha256"], "content": "第二人修改"}
+        saved = self.request(path + "/documents/save", edit, key="save", headers=other)
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.request(path + "/documents/save", {**edit, "content": "旧稿覆盖"}, key="save")
+        self.assertEqual(caught.exception.code, 409)
+        latest = self.request(path)
+        self.assertEqual(latest["documents"][0]["sha256"], saved["sha256"])
+        url = self.base + "/api/pipeline/" + path + "/export?version=" + latest["version"]
+        with (
+            urllib.request.urlopen(urllib.request.Request(url, headers=other), timeout=10) as response,
+            zipfile.ZipFile(io.BytesIO(response.read())) as archive,
+        ):
+            self.assertEqual(archive.read(doc["path"]).decode("utf-8-sig").strip(), edit["content"])
+
+    def test_opening_is_durable_before_generation_and_progress_is_lightweight(self):
+        from unittest.mock import patch
+
+        book = self.request("books", {"title": "测试开书", "idea": "第一次输入"})
+        path = "books/" + book["id"]
+        meta = self.root / path / "开书信息.json"
+        self.assertEqual(json.loads(meta.read_text(encoding="utf-8"))["idea"], "第一次输入")
+        draft = {"proposal_id": "", "idea": "保存草稿", "answers": [], "instruction": ""}
+        self.request(path + "/opening", draft, key="autosave")
+        self.assertEqual(self.request(path)["opening"]["idea"], "保存草稿")
+        self.assertEqual(json.loads(meta.read_text(encoding="utf-8"))["idea"], "保存草稿")
+        with patch("pipeline.remote_api.manuscript", side_effect=AssertionError):
+            self.assertIsNone(self.request(path + "/progress")["job"])
+        self.assertNotIn("directory", json.loads(meta.read_text(encoding="utf-8")))
+
+    def test_manual_proposal_edit_creates_validated_draft_version(self):
+        from pipeline.proposals import ProposalService
+
+        book = self.request("books", {"title": "直接修改"})
+        proposals = ProposalService(self.server.store, FakeProposalGenerator())
+        original = proposals.generate(book["id"], idea="试写", request_id="fixture-proposal")
+        path = "proposals/" + original["id"] + "/edit"
+        change = {"field": "style.pov", "value": "改成第一人称"}
+        result = self.request(path, change, key="edit")
+        self.assertEqual(result["draft"]["style"]["pov"], change["value"])
+        self.assertEqual(result["version"], original["version"] + 1)
+        self.assertEqual(proposals.get(original["id"])["payload"], original["payload"])
+        with self.assertRaises(urllib.error.HTTPError) as stale:
+            self.request(path, change, key="old")
+        self.assertEqual(stale.exception.code, 409)
+
+    def test_guest_book_detail_strips_sensitive_sections(self):
+        book = self.request("books", {"title": "远程书"})
+        self.assertEqual(book, self.request("books", {"title": "远程书"}))
+        self.assertEqual(len(self.server.store.list_books()), 1)
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.request("books", {"title": "同键不同内容"})
+        self.assertEqual(caught.exception.code, 409)
+        path = "books/" + book["id"]
+        detail = self.request(path)
+        self.assertEqual(set(detail["book"]), {"id", "title"})
+        self.assertIn("documents", detail)
+        for key in ("book_lock", "publisher_share", "release_profile", "global_reviews", "supervisor_sessions"):
+            self.assertNotIn(key, detail)
+        for route, body in [(path + "/rename", {"title": "test"}), ("books", {"title": "test", "publish_enabled": True}),
+                            (path + "/proposals", {"idea": "test", "use_market_reference": True}),
+                            ("settings", None), ("market/workbench", None), ("market/jobs", {}),
+                            ("setup/readiness", None), (path + "/locks", None)]:
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                self.request(route, body)
+            self.assertEqual(caught.exception.code, 403, route)
+        self.assertEqual(self.server.store.get_book(book["id"])["title"], "远程书")
 
 if __name__ == "__main__":
     unittest.main()

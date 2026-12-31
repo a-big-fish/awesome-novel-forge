@@ -13,7 +13,9 @@ class RemoteAccessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "remote"; root.mkdir(); outside = Path(tmp) / "outside"; outside.mkdir()
             policy = RemoteAccessPolicy(root)
-            self.assertEqual(policy.ensure_existing_book(root / "book"), (root / "book").resolve())
+            book = root / "books" / "book-one"
+            book.mkdir(parents=True)
+            self.assertEqual(policy.ensure_existing_book(book), book.resolve())
             with self.assertRaises(AuthorizationError): policy.inside(outside, "书目录")
             with self.assertRaises(AuthorizationError): policy.inside(root / ".." / "outside", "书目录")
             with self.assertRaises(AuthorizationError): policy.ensure_existing_book(root)
@@ -28,13 +30,23 @@ class RemoteAccessTests(unittest.TestCase):
                                  ("POST", "/api/pipeline/books/book-1/release-profiles")]:
                 with self.assertRaises(AuthorizationError): policy.authorize_route(method, path)
 
-    def test_guest_routes_block_documents_reviews_supervisors_logs_and_singular_release_profile(self):
+    def test_guest_document_whitelist_and_protected_routes(self):
         with tempfile.TemporaryDirectory() as tmp:
             policy = RemoteAccessPolicy(Path(tmp))
             for method, path in [
                 ("GET", "/api/pipeline/books/book-1/documents"),
                 ("GET", "/api/pipeline/books/book-1/documents/content?path=设定/人物卡.md"),
                 ("POST", "/api/pipeline/books/book-1/documents/save"),
+            ]:
+                policy.authorize_route(method, path)
+            for method, path in [
+                ("POST", "/api/pipeline/books/book-1/documents/delete"),
+                ("GET", "/api/pipeline/books/book-1/documents/content?path=a&path=b"),
+                ("GET", "/api/pipeline/writing-runs/run-1/final-message"),
+                ("POST", "/api/pipeline/books/book-1/continue-authorizations"),
+                ("POST", "/api/pipeline/books/book-1/integrity/restore"),
+                ("GET", "/api/pipeline/books/book-1/export?path=book-1"),
+                ("GET", "/api/pipeline/future"),
                 ("GET", "/api/pipeline/books/book-1/global-reviews"),
                 ("POST", "/api/pipeline/books/book-1/global-reviews"),
                 ("GET", "/api/pipeline/global-reviews/review-1"),

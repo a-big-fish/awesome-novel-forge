@@ -1,8 +1,41 @@
 # 笔阵 · 多 Agent 小说工场
 
-## 当前主线（2026-12-30）
+笔阵把一个故事想法逐步写成可审阅的长篇小说。作者确认开书提案和规划，Codex CLI 按批次生成正文。每批可以阅读、退回改稿或批准续写。作品可以一直保留在本地，发布由作者另行开启。
 
-当前生产主线是 `pipeline/` 下的本地创作流水线，不是旧 M0 mock：
+[本机运行手册](docs/development/RUNBOOK.md) · **[远程启动与参数手册](docs/development/GUEST_RUNBOOK.md)** · [文档索引](docs/README.md) · [提交建议或问题](https://github.com/a-big-fish/awesome-novel-forge/issues/new)
+
+## 先选工作台
+
+| 入口 | 适合谁 | 能做什么 |
+|---|---|---|
+| 作者工作台 | 在本机管理作品的作者 | 写作与审阅、市场报告、监督续写、模型设置、可选的番茄发布 |
+| 朋友书桌 | 通过邀请访问的成员 | 共享开书、编辑设定与大纲、审阅和续写、下载单书 ZIP。成员可读写全部共享作品 |
+
+两个工作台分别启动，各自使用独立数据库和书稿目录。启动本机工作台不会自动开放公网。朋友书桌的部署、登录、开关和故障处理统一见[远程启动与参数手册](docs/development/GUEST_RUNBOOK.md)。
+
+## 在本机开始写作
+
+在 Windows PowerShell 中进入仓库根目录，使用项目的 Python 环境运行以下命令。
+
+~~~powershell
+python -m pipeline.server
+~~~
+
+1. 打开 [本机工作台](http://127.0.0.1:8650/)，在“启动准备”检查 Python、Node.js、Codex CLI 和固定技能。首次使用时填写模型网关。模型调用会产生费用，勿提交本机 `.lllm_config`。
+2. 在书桌登记新书，选择已有父目录，填写新书文件夹名。默认“仅写作，留在本地”，无需安装发布器。书名可以稍后再改。
+3. 输入创作想法，生成并确认开书建议。规划通过后，按批次写作和审阅。可以继续下一批，也可以先调整设定、查看影响或退回改稿。
+4. 需要发布时，再打开“装配发布工作台”，按页面指引检查发布器、Chrome 和作者登录。创作不限十章，生成发布资料时才核验前十章和约两万字的门槛。
+
+## 朋友如何使用共享书桌
+
+- 通过作者提供的受保护地址登录。新建作品时填写书名和可选的想法，点“创建并保存”即落盘。后续修改要求和回答会自动保存，离开前请确认“已保存”。
+- 在开书提案中划选文字，点“修改选文”直接另存新版本，或把选段引用到修改要求中交给模型修订。
+- 在“设定与大纲”左侧选文件，右侧默认显示 Markdown 预览。切换“编辑源码”可修改原文，点“预览”核对，最后点“保存新版本”。同一本书建议一人编辑、其他人阅读。
+- 底部控制台显示任务事件摘要，“运行性能”展示队列、审批、耗时及用量。下载范围仅含设定、大纲和正文。侧栏可直接提交 GitHub Issue，请勿附上私稿、登录凭据或网关密钥。
+
+**共享范围**　获准成员可以编辑和下载既有作品。书稿保存在作者电脑上，创作材料会发送到配置的模型网关。朋友端不提供模型设置、原始命令日志、市场调查或平台发布。当前实例与作者进程共用 Windows 用户，没有操作系统级隔离。
+
+## 本机功能与工作流
 
 - **写作**：开书建议 → 作者确认 → 固定个人技能 `vendor/oh-story-personal-dev/` + Codex CLI 规划/正文/改稿 → 本地 Gate → 审阅/返修；创作不设十章硬上限，发布资料生成时才检查前 10 章与约 20,000 字门槛。
 - **版本化设定/大纲**：`设定/**/*.md`、`大纲/**/*.md` 可编辑，保存/恢复生成不可变版本，支持历史、diff、影响提示；写作运行绑定文档 bundle 摘要。
@@ -15,9 +48,10 @@
 - **无思路/无书名建书**：书名可留空（默认用文件夹名），作者想法可留空（模型先给方向）；不改变输出 schema。
 - **审阅与续写**：审稿页左右双栏，未选中时显示占位提示；已通过批次在当前正文缺失时从运行快照回退原文；最新运行取消/失败但存在已批准批次时仍可“继续生成下一批”。
 - **交互**：开书建议吸顶跳转、发布工作台装配滑钮（纯控制侧）、导航活动红点、底部终端终止任务二次确认、市场风向/平台雷达合并为一个入口。
-- **边界**：公网/远程 8651、Cloudflare、OS 级沙箱、审批 agent、完整插件化、独立调查模块仍后置，未启用；`market/` 与 `vendor/` 不被新流水线改写。
 
-## 当前主流程（竖向）
+固定技能取自 `vendor/oh-story-personal-dev/`，是包含个人修改的快照。可用 `python -m pipeline.skills_pin verify` 核对版本。作者库默认位于 `db/pipeline.db`。
+
+### 从开书到作者端核验
 
 ```mermaid
 flowchart TD
@@ -45,16 +79,27 @@ flowchart TD
 
 更细的写作运行、发布资料、全局审稿、监督续写、市场任务、书级锁和发布器操作状态机见 [STATE_MACHINE.md](docs/development/STATE_MACHINE.md)。
 
-快速运行：
+## 文档与验收
 
-```powershell
-python -m pipeline.server
-# http://127.0.0.1:8650/
-```
+- **部署与使用**　[本机运行和排错](docs/development/RUNBOOK.md) · [朋友书桌远程启动与参数](docs/development/GUEST_RUNBOOK.md) · [共享书桌权限与验收](docs/pipeline/PRD_PUBLIC_FRIEND_ACCESS.md)
+- **开发**　[项目约定](docs/development/CONVENTIONS.md) · [架构](docs/development/ARCHITECTURE.md) · [API](docs/development/API_REFERENCE.md) · [测试](docs/development/TESTING.md) · [本地缺口实施契约](docs/development/LOCAL_MVP_GAP_PLAN.md)
+- **进度**　[主 PRD](docs/pipeline/PRD_INVESTIGATE_WRITE_PUBLISH_REVIEW.md) · [WBS](docs/pipeline/WBS_MVP.md) · [实施状态](docs/development/IMPLEMENTATION_STATUS.md) · [拆书与全文适配设计](docs/development/DECONSTRUCTION_AND_FULLTEXT_ADAPTATION_PLAN.md)
 
-文档入口见 [docs/README.md](docs/README.md)。当前状态与证据见 [IMPLEMENTATION_STATUS.md](docs/development/IMPLEMENTATION_STATUS.md)、[PRD](docs/pipeline/PRD_INVESTIGATE_WRITE_PUBLISH_REVIEW.md)、[WBS](docs/pipeline/WBS_MVP.md) 和 [本地缺口实施契约](docs/development/LOCAL_MVP_GAP_PLAN.md)。运行/排障见 [RUNBOOK.md](docs/development/RUNBOOK.md)，当前架构见 [ARCHITECTURE.md](docs/development/ARCHITECTURE.md)，测试见 [TESTING.md](docs/development/TESTING.md)，API 见 [API_REFERENCE.md](docs/development/API_REFERENCE.md)，状态机见 [STATE_MACHINE.md](docs/development/STATE_MACHINE.md)，拆书/全文适配设计见 [DECONSTRUCTION_AND_FULLTEXT_ADAPTATION_PLAN.md](docs/development/DECONSTRUCTION_AND_FULLTEXT_ADAPTATION_PLAN.md)。2026-12-22 的真实平台验收事实保留在 [MVP 验收报告](docs/pipeline/MVP_ACCEPTANCE_REPORT.md)。
+[2026-12-22 MVP 验收](docs/pipeline/MVP_ACCEPTANCE_REPORT.md)覆盖新作前十章的作者端可读性。读者公开、签约及后续新增功能另行验收。朋友书桌已记录登录、回源和开书元数据核对结果，多成员协作及新版界面操作仍待手测。
 
-> 以下 M0/旧市场章节保留为历史资料；旧 `worker.engine`、`worker.runner.MockRunner`、`db/ui-demo.db` 不是新流水线事实来源。
+## 当前后置/未实现
+
+- 拆书/导入长任务：`story-import` / `story-long-analyze` 与 TomatoNovelDownloader 的融合设计已落盘，尚未实现任务表、保活/预算/续跑。
+- 设定/大纲/人物卡修改后的全文复核状态：随时编辑已实现，`needs_review` 一轮复核状态机尚未实现。
+- 发布资料改名/主题变更后的全文适配：设计已落盘，尚未实现确定性改名/语义适配任务。
+- 完整插件化、独立调查模块：仍后置。
+- 真实平台端到端复验、干净机器真实下载/安装：需作者本人/真实环境，尚未完成。
+- 旧市场 8642 工作台：仅保留历史兼容入口，新 UI 不再依赖。
+
+<details>
+<summary>历史资料 · M0 演示、旧市场工作台和早期接入说明</summary>
+
+以下内容按历史版本保留。当前启动步骤和权限以本页上方及对应运行手册为准。旧 `worker.engine`、`worker.runner.MockRunner` 和 `db/ui-demo.db` 仅用于早期演示。
 
 ## 已实现
 
@@ -71,27 +116,6 @@ python -m pipeline.server
 - 报告日志双层归档:报告绑定精简日志写入各自报告目录的 `logs/`,全量日志按执行日期写入 `.logs/YYYY-MM-DD/<module>-job-N/`
 - 市场 Skill 指向本机 oh-story(`market/skill_source.py`):规范与采集脚本在调用时解析,更新本机 skill 即热更换;项目自有口径留在 `prompt/profiles/`
 - 静态 UI Demo:`demo/index.html`
-
-## 当前后置/未实现
-
-- 拆书/导入长任务：`story-import` / `story-long-analyze` 与 TomatoNovelDownloader 的融合设计已落盘，尚未实现任务表、保活/预算/续跑。
-- 设定/大纲/人物卡修改后的全文复核状态：随时编辑已实现，`needs_review` 一轮复核状态机尚未实现。
-- 发布资料改名/主题变更后的全文适配：设计已落盘，尚未实现确定性改名/语义适配任务。
-- 公网/远程 8651、Cloudflare、OS 级沙箱、审批 agent：按后置 PRD 保持未启用。
-- 完整插件化、独立调查模块：仍后置。
-- 真实平台端到端复验、干净机器真实下载/安装：需作者本人/真实环境，尚未完成。
-- 旧市场 8642 工作台：仅保留历史兼容入口，新 UI 不再依赖。
-
-## 快速运行
-
-```powershell
-cd E:\novels\multi-agent-novel-creator
-python -m pipeline.server
-# http://127.0.0.1:8650/
-
-# 新流水线定向测试（当前 384 项）
-python -m unittest tests.test_pipeline_skills tests.test_pipeline_codex_adapter tests.test_pipeline_runtime tests.test_pipeline_store tests.test_pipeline_publisher_gateway tests.test_pipeline_proposals tests.test_pipeline_release_profiles tests.test_pipeline_writing tests.test_pipeline_gates tests.test_pipeline_publisher_facts tests.test_pipeline_publishing tests.test_pipeline_author_verify tests.test_pipeline_workspaces tests.test_pipeline_environment tests.test_pipeline_console tests.test_pipeline_market_context tests.test_pipeline_metrics tests.test_pipeline_workspace_integrity tests.test_pipeline_remote_access tests.test_pipeline_server tests.test_pipeline_server_p1 tests.test_pipeline_server_p2 tests.test_pipeline_server_publishing tests.test_pipeline_documents tests.test_pipeline_book_locks tests.test_pipeline_observability tests.test_pipeline_publisher_setup tests.test_pipeline_global_review tests.test_pipeline_supervisor tests.test_pipeline_local_integration tests.test_pipeline_performance_smoke tests.test_pipeline_market_workbench tests.test_pipeline_settings tests.test_pipeline_book_admin -q
-```
 
 ## 默认配置
 
@@ -212,23 +236,4 @@ skills/
 - `worker/market_runner.py` 与 `worker/original_market_runner.py` 均以 `--sandbox workspace-write` + `sandbox_workspace_write.network_access=false` 启动 codex（`analysis_sandbox_args()`），子命令无法联网。
 - 提示词不再出现「必须访问的热点源」URL；只给事实/聚合/L2-L3 摘要路径。
 
-## MVP v4 · 新流水线（P0–P5 验收通过；限新作前10章）
-
-旧 M0 演示与市场情报模块继续按各自节奏存在；新流水线独立放在 `pipeline/`，默认用 `db/pipeline.db`，**不接入正在修改中的市场模块**。
-
-- 需求基线：[PRD v4.0](docs/pipeline/PRD_INVESTIGATE_WRITE_PUBLISH_REVIEW.md) · [MVP 分步任务表](docs/pipeline/WBS_MVP.md)
-- 开发入口：[目录与开发规范](docs/development/CONVENTIONS.md) · [实现状态与验收记录](docs/development/IMPLEMENTATION_STATUS.md)
-- 固定技能：`vendor/oh-story-personal-dev/` 是含自定义改动的个人定制快照（提交 `8b187a7...`），**不是上游原版 oh-story**；校验：`python -m pipeline.skills_pin verify`
-- 本地笔阵工作台（P1–P3 界面）：登记新书时填写一个**已存在的父目录**和**新书文件夹名**，前端先创建空工作目录，再登记并进入开书建议。真实生成 CLI 以该工作目录为 cwd；开书建议可能耗时/产生模型调用费用。
-- 新书登记可选“仅写作，留在本地”或“写作后允许进入发布模块”，默认仅写作。仅写作模式下十章写完仍可停在本地，发布资料与平台接口都会拒绝；写作 Gate 自足，不依赖已安装发布器。调查模块目前未安装且独立后置，不调用也不等待市场模块。
-- 默认打开“启动准备”页：列出 Python/Node/Codex CLI/模型网关/固定技能、发布器 Python、8770 服务、Chrome 9222 与作者登录的真实状态与用途；可点击安装/启动并在页内看进度条，模型 BASEURL/模型/Key 用表单配置（不回显密钥，登录与验证码仍由作者完成）。
-- 生成 CLI 启动前强制使用项目 `.lllm_config` 网关：固定 `--ignore-user-config`、`--model` 与 `novel_creator` provider 参数；配置缺失或 `USE_LOCAL_CODEX` 非 `false` 时直接拒绝，不尝试官方 ChatGPT 账号。密钥只经子进程环境传递。
-- 统一前端范围：书桌/开书建议/创作审阅/发布资料已适配；发布资料页包含本机发布器状态、平台作品关联，以及准备开书、确认创建、完本前 10 章计划、批次提交与回执、作者端十章只读正文核验的新入口（假网关流程已测；作者端只读真实核验 10/10 通过，其余真实写流程仍待端到端验收），旧发布器原生工作台继续共存。
-- 开书建议可选参考最新平台雷达报告的现状分析结论，展示来源、报告期和 SHA-256；不勾选仍是无市场依赖的纯作者想法路径。
-
-```powershell
-python -m pipeline.server
-# http://127.0.0.1:8650/
-```
-
-P1 真实开书建议与确认、P2 真实十章正文与有界继续审批、P3 发布资料/封面提示词、P4 完本模式与平台模板封面开书、P5 作者端十章正文可读均已验收；详见 [MVP 验收报告](docs/pipeline/MVP_ACCEPTANCE_REPORT.md)。读者公开、签约、返修与自动续写不在本次范围。发布器幂等定向测试与目录说明见相邻项目的 `docs/IDEMPOTENCY.md`。
+</details>

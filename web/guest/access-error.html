@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>$title · 笔阵</title>
+  <style nonce="$nonce">
+    *{box-sizing:border-box}
+    body{margin:0;display:grid;min-height:100vh;place-items:center;background:#f7f5ef;color:#283b35;font:16px/1.75 system-ui,sans-serif}
+    main{width:min(92vw,32rem);padding:clamp(24px,6vw,48px);background:white;border:1px solid #dcded4;border-radius:16px}
+    header{font-size:.9rem;color:#536b61;letter-spacing:.12em}
+    b{display:inline-block;padding:.1em .45em;border-radius:5px;color:white;background:#a64431;margin-right:.65em}
+    h1{font:600 1.65rem/1.35 serif;margin:1.3em 0 .4em}
+    p{margin:0 0 1.25em}
+    a{display:inline-block;padding:.5em 1em;margin:0 .5em .6em 0;border:1px solid #28594c;border-radius:7px;text-decoration:none;color:#28594c}
+    a.primary{background:#28594c;color:white}
+    a:hover,a:focus-visible{outline:2px solid #a64431;outline-offset:3px}
+    small{display:block;color:#5f6963;margin-top:.65em}
+  </style>
+</head>
+<body>
+  <main>
+    <header><b>笔</b>笔阵 · 朋友书桌</header>
+    <h1>$title</h1>
+    <p>$message</p>
+    <a href="$home">重试进入书桌</a>
+    $login
+  </main>
+</body>
+</html>

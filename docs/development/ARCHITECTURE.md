@@ -76,6 +76,7 @@ pipeline/server.py（回环 HTTP API、静态文件、后台执行器）
 
 - `market/` 与 `vendor/oh-story-personal-dev/` 只读；除市场工作台适配器外，新流水线不导入旧 `worker`/`market`。
 - 例外：`pipeline/market_workbench.py` 是唯一允许只读复用旧 `market/` 与 `worker.market_runner`/`worker.original_market_runner` 的适配器；不修改旧模块，不依赖旧 8642 服务。
-- 公网/远程 8651、Cloudflare、OS 级沙箱、审批 agent 按后置 PRD 保持未启用。
+- 朋友书桌使用 [remote_server](../../pipeline/remote_server.py) 验证应用身份，[remote_api](../../pipeline/remote_api.py) 提供共享作品与版本操作，[remote_jobs](../../pipeline/remote_jobs.py) 管理审批与执行队列。开书信息由 [remote_opening](../../pipeline/remote_opening.py) 同步，控制台由 [remote_progress](../../pipeline/remote_progress.py) 提供事件摘要。
+- 朋友书桌与作者工作台分用数据库、书目录和配置。独立实例没有操作系统级沙箱。部署见[远程启动与参数手册](GUEST_RUNBOOK.md)。
 - 完整插件化、独立调查模块仍后置；旧市场工作台已原生融合到新 UI，旧 8642 仅保留历史兼容入口。
 - 旧发布器原生工作台保留共存；两套 UI 共用同一后端与持久幂等。

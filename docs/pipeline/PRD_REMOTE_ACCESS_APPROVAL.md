@@ -9,6 +9,8 @@
 | 关联文档 | [主 PRD](PRD_INVESTIGATE_WRITE_PUBLISH_REVIEW.md)、[WBS](WBS_MVP.md)、[本地试跑修复记录](../development/RETEST_FIXES_2026-12-24.md)、[安全方案与当前实现边界](../development/PUBLIC_ACCESS_SECURITY.md) |
 
 > 本文是意向与验收口径，不代表功能已实现。除“现状”中明确打钩的内容外，接口、策略、审批 agent、Cloudflare Access 均为计划。
+>
+> 2026-12-30 作者提出更具体的“仅 `E:\novels\remote` + 固定子域名 + 执行前 LLM 拦截”方案，见 [PRD_PUBLIC_FRIEND_ACCESS.md](PRD_PUBLIC_FRIEND_ACCESS.md)；本文保留为早期后置草案与背景。
 
 ## 1. 为什么做
 
